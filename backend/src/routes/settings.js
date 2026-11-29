@@ -1,7 +1,8 @@
-// Admin settings. Currently: the maximum guests allowed per swim session (FR-05).
+// Publicly readable resort setting; updates remain admin-only.
 const router = require('express').Router();
 const { z } = require('zod');
 const { query } = require('../db');
+const { authenticate, requireRole } = require('../middleware/auth');
 const validate = require('../middleware/validate');
 const asyncHandler = require('../utils/asyncHandler');
 const { posInt } = require('../schemas');
@@ -16,6 +17,8 @@ router.get(
 
 router.put(
   '/',
+  authenticate,
+  requireRole('admin'),
   validate(updateSchema),
   asyncHandler(async (req, res) => {
     await query(
