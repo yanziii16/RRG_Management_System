@@ -5,7 +5,18 @@ import { authService } from "../services/authService";
 const AuthContext = createContext(null);
 
 const AuthProvider = ({ children }) => {
-  const [user, setUser] = useState(() => authService.getStoredUser());
+  const normalizeUser = (user) =>
+  user
+    ? {
+        ...user,
+        name: user.name || user.full_name,
+        role: String(user.role || "").toUpperCase(),
+      }
+    : null;
+
+  const [user, setUser] = useState(() =>
+    normalizeUser(authService.getStoredUser())
+  );
   const [loading, setLoading] = useState(Boolean(localStorage.getItem(TOKEN_STORAGE_KEY)));
 
   const refreshProfile = useCallback(async () => {
@@ -17,7 +28,7 @@ const AuthProvider = ({ children }) => {
     }
     try {
       const me = await authService.getMe();
-      setUser(me);
+      setUser(normalizeUser(me));
     } catch {
       authService.logout();
       setUser(null);
@@ -33,8 +44,9 @@ const AuthProvider = ({ children }) => {
   const login = async (email, password, expectedRole) => {
     try {
       const res = await authService.login(email, password, expectedRole);
-      setUser(res.user);
-      return res.user;
+      const normalizedUser = normalizeUser(res.user);
+    setUser(normalizedUser);
+    return normalizedUser;
     } catch (err) {
       throw new Error(extractErrorMessage(err, "Invalid credentials."));
     }
@@ -42,9 +54,9 @@ const AuthProvider = ({ children }) => {
 
   const register = async (payload) => {
     try {  
-      const res = await authService.register(payload);
-      setUser(res.user);
-      return res.user;
+      const normalizedUser = normalizeUser(res.user);
+      setUser(normalizedUser);
+      return normalizedUser;
     } catch (err) {
       throw new Error(extractErrorMessage(err, "Unable to create account."));
     }
