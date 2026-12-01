@@ -36,8 +36,8 @@ const publicUser = ({ id, username, email, full_name, role, active }) => ({
   id,
   username,
   email,
-  full_name,
-  role,
+  name: full_name,
+  role: role?.toUpperCase(),
   active,
 });
 
