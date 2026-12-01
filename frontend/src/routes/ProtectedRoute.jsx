@@ -1,8 +1,9 @@
+
 import { Navigate, Outlet, useLocation } from "react-router-dom";
 import { Loading } from "../components/common/Loading";
 import { useAuth } from "../hooks/useAuth";
 
-const normalize = (role) => String(role || "").toUpperCase();
+const normalize = (role) => String(role || "").trim().toUpperCase();
 
 const ProtectedRoute = ({ allowedRoles = [], redirectTo }) => {
   const { user, loading, isAuthenticated } = useAuth();
@@ -13,16 +14,15 @@ const ProtectedRoute = ({ allowedRoles = [], redirectTo }) => {
   }
 
   const allowed = allowedRoles.map(normalize);
+  const userRole = normalize(user?.role);
+
   console.log("=== PROTECTED ROUTE DEBUG ===");
   console.log("Authenticated:", isAuthenticated);
   console.log("User:", user);
-  console.log("User role:", user?.role);
+  console.log("User role:", userRole);
   console.log("Allowed roles:", allowed);
-  console.log(
-    "Role authorized:",
-    allowed.includes(normalize(user?.role))
-);
-console.log("=============================");
+  console.log("Role authorized:", allowed.includes(userRole));
+  console.log("=============================");
 
   if (!isAuthenticated || !user) {
     const loginPath =
@@ -41,7 +41,7 @@ console.log("=============================");
     );
   }
 
-  if (!allowed.includes(normalize(user.role))) {
+  if (!allowed.includes(userRole)) {
     return <Navigate to="/unauthorized" replace />;
   }
 
