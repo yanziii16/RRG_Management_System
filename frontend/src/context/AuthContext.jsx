@@ -1,4 +1,3 @@
-
 import { createContext, useCallback, useEffect, useState } from "react";
 import { extractErrorMessage, TOKEN_STORAGE_KEY } from "../services/api";
 import { authService } from "../services/authService";
@@ -36,16 +35,23 @@ const AuthProvider = ({ children }) => {
     }
 
     try {
-      const me = await authService.getMe();
-      setUser(normalizeUser(me));
-    } catch (err) {
-      console.error("Profile verification failed:", err);
-      authService.logout();
-      setUser(null);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    const me = await authService.getMe();
+
+    console.log("PROFILE API RESPONSE:", me);
+
+    const normalizedUser = normalizeUser(me?.user || me?.data?.user || me);
+
+    console.log("NORMALIZED PROFILE:", normalizedUser);
+
+    setUser(normalizedUser);
+  } catch (err) {
+    console.error("Profile verification failed:", err);
+    authService.logout();
+    setUser(null);
+  } finally {
+    setLoading(false);
+  }
+  }); 
 
   useEffect(() => {
     refreshProfile();
