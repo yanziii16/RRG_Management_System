@@ -11,9 +11,7 @@ const normalizeUser = (user) => {
   return {
     ...user,
     name: user.name || user.full_name || user.username,
-    role: String(user.role || user.user_role || "")
-      .trim()
-      .toUpperCase(),
+    role: String(user.role || "").trim().toUpperCase(),
   };
 };
 
@@ -37,12 +35,7 @@ const AuthProvider = ({ children }) => {
 
     try {
       const me = await authService.getMe();
-
-      const normalizedUser = normalizeUser(
-        me?.user || me?.data?.user || me
-      );
-
-      setUser(normalizedUser);
+      setUser(normalizeUser(me));
     } catch (err) {
       console.error("Profile verification failed:", err);
       authService.logout();
@@ -58,49 +51,33 @@ const AuthProvider = ({ children }) => {
 
   const login = async (email, password, expectedRole) => {
     try {
-      const res = await authService.login(
-        email,
-        password,
-        expectedRole
-      );
-
+      const res = await authService.login(email, password, expectedRole);
       const normalizedUser = normalizeUser(res.user);
 
       if (!normalizedUser) {
-        throw new Error(
-          "Login succeeded but no user information was returned."
-        );
+        throw new Error("Login returned no user information.");
       }
 
       setUser(normalizedUser);
-
       return normalizedUser;
     } catch (err) {
-      throw new Error(
-        extractErrorMessage(err, "Invalid credentials.")
-      );
+      throw new Error(extractErrorMessage(err, "Invalid credentials."));
     }
   };
 
   const register = async (payload) => {
     try {
       const res = await authService.register(payload);
-
       const normalizedUser = normalizeUser(res.user);
 
       if (!normalizedUser) {
-        throw new Error(
-          "Registration returned no user information."
-        );
+        throw new Error("Registration returned no user information.");
       }
 
       setUser(normalizedUser);
-
       return normalizedUser;
     } catch (err) {
-      throw new Error(
-        extractErrorMessage(err, "Unable to create account.")
-      );
+      throw new Error(extractErrorMessage(err, "Unable to create account."));
     }
   };
 
@@ -108,14 +85,10 @@ const AuthProvider = ({ children }) => {
     try {
       const updated = await authService.updateProfile(payload);
       const normalizedUser = normalizeUser(updated);
-
       setUser(normalizedUser);
-
       return normalizedUser;
     } catch (err) {
-      throw new Error(
-        extractErrorMessage(err, "Failed to update profile.")
-      );
+      throw new Error(extractErrorMessage(err, "Failed to update profile."));
     }
   };
 
