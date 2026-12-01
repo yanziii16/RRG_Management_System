@@ -13,6 +13,16 @@ const ProtectedRoute = ({ allowedRoles = [], redirectTo }) => {
   }
 
   const allowed = allowedRoles.map(normalize);
+  console.log("=== PROTECTED ROUTE DEBUG ===");
+  console.log("Authenticated:", isAuthenticated);
+  console.log("User:", user);
+  console.log("User role:", user?.role);
+  console.log("Allowed roles:", allowed);
+  console.log(
+    "Role authorized:",
+    allowed.includes(normalize(user?.role))
+);
+console.log("=============================");
 
   if (!isAuthenticated || !user) {
     const loginPath =
