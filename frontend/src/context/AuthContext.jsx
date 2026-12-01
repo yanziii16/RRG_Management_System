@@ -1,24 +1,43 @@
+
 import { createContext, useCallback, useEffect, useState } from "react";
 import { extractErrorMessage, TOKEN_STORAGE_KEY } from "../services/api";
 import { authService } from "../services/authService";
 
 const AuthContext = createContext(null);
 
+const normalizeUser = (user) => {
+  if (!user) return null;
+
+  return {
+    ...user,
+    name: user.name || user.full_name || user.username,
+    role: String(user.role || "").trim().toUpperCase(),
+  };
+};
+
 const AuthProvider = ({ children }) => {
-  const [user, setUser] = useState(() => authService.getStoredUser());
-  const [loading, setLoading] = useState(Boolean(localStorage.getItem(TOKEN_STORAGE_KEY)));
+  const [user, setUser] = useState(() =>
+    normalizeUser(authService.getStoredUser())
+  );
+
+  const [loading, setLoading] = useState(
+    Boolean(localStorage.getItem(TOKEN_STORAGE_KEY))
+  );
 
   const refreshProfile = useCallback(async () => {
     const token = localStorage.getItem(TOKEN_STORAGE_KEY);
+
     if (!token) {
       setUser(null);
       setLoading(false);
       return;
     }
+
     try {
       const me = await authService.getMe();
-      setUser(me);
-    } catch {
+      setUser(normalizeUser(me));
+    } catch (err) {
+      console.error("Profile verification failed:", err);
       authService.logout();
       setUser(null);
     } finally {
@@ -33,18 +52,30 @@ const AuthProvider = ({ children }) => {
   const login = async (email, password, expectedRole) => {
     try {
       const res = await authService.login(email, password, expectedRole);
-      setUser(res.user);
-      return res.user;
+      const normalizedUser = normalizeUser(res.user);
+
+      if (!normalizedUser) {
+        throw new Error("Login returned no user information.");
+      }
+
+      setUser(normalizedUser);
+      return normalizedUser;
     } catch (err) {
       throw new Error(extractErrorMessage(err, "Invalid credentials."));
     }
   };
 
   const register = async (payload) => {
-    try {  
+    try {
       const res = await authService.register(payload);
-      setUser(res.user);
-      return res.user;
+      const normalizedUser = normalizeUser(res.user);
+
+      if (!normalizedUser) {
+        throw new Error("Registration returned no user information.");
+      }
+
+      setUser(normalizedUser);
+      return normalizedUser;
     } catch (err) {
       throw new Error(extractErrorMessage(err, "Unable to create account."));
     }
@@ -53,8 +84,9 @@ const AuthProvider = ({ children }) => {
   const updateProfile = async (payload) => {
     try {
       const updated = await authService.updateProfile(payload);
-      setUser(updated);
-      return updated;
+      const normalizedUser = normalizeUser(updated);
+      setUser(normalizedUser);
+      return normalizedUser;
     } catch (err) {
       throw new Error(extractErrorMessage(err, "Failed to update profile."));
     }
