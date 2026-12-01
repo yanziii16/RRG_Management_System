@@ -1,3 +1,4 @@
+
 import { createContext, useCallback, useEffect, useState } from "react";
 import { extractErrorMessage, TOKEN_STORAGE_KEY } from "../services/api";
 import { authService } from "../services/authService";
@@ -35,23 +36,21 @@ const AuthProvider = ({ children }) => {
     }
 
     try {
-    const me = await authService.getMe();
+      const me = await authService.getMe();
 
-    console.log("PROFILE API RESPONSE:", me);
+      const normalizedUser = normalizeUser(
+        me?.user || me?.data?.user || me
+      );
 
-    const normalizedUser = normalizeUser(me?.user || me?.data?.user || me);
-
-    console.log("NORMALIZED PROFILE:", normalizedUser);
-
-    setUser(normalizedUser);
-  } catch (err) {
-    console.error("Profile verification failed:", err);
-    authService.logout();
-    setUser(null);
-  } finally {
-    setLoading(false);
-  }
-  }); 
+      setUser(normalizedUser);
+    } catch (err) {
+      console.error("Profile verification failed:", err);
+      authService.logout();
+      setUser(null);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     refreshProfile();
@@ -68,13 +67,10 @@ const AuthProvider = ({ children }) => {
       const normalizedUser = normalizeUser(res.user);
 
       if (!normalizedUser) {
-        throw new Error("Login succeeded but no user information was returned.");
+        throw new Error(
+          "Login succeeded but no user information was returned."
+        );
       }
-
-      console.log("Authenticated user:", {
-        username: normalizedUser.username,
-        role: normalizedUser.role,
-      });
 
       setUser(normalizedUser);
 
@@ -93,7 +89,9 @@ const AuthProvider = ({ children }) => {
       const normalizedUser = normalizeUser(res.user);
 
       if (!normalizedUser) {
-        throw new Error("Registration returned no user information.");
+        throw new Error(
+          "Registration returned no user information."
+        );
       }
 
       setUser(normalizedUser);
@@ -109,7 +107,6 @@ const AuthProvider = ({ children }) => {
   const updateProfile = async (payload) => {
     try {
       const updated = await authService.updateProfile(payload);
-
       const normalizedUser = normalizeUser(updated);
 
       setUser(normalizedUser);
