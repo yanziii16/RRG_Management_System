@@ -85,6 +85,54 @@ function getAuthUserId(user) {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : candidate;
 }
 
+async function findGuestByPhone(phone) {
+  try {
+    const byContact = await query(
+      'SELECT id FROM guests WHERE contact_number = $1 LIMIT 1',
+      [phone]
+    );
+    if (byContact.rows[0]) return byContact.rows[0].id;
+  } catch (err) {
+    if (err.code !== '42703') throw err;
+    try {
+      const byPhone = await query('SELECT id FROM guests WHERE phone = $1 LIMIT 1', [phone]);
+      if (byPhone.rows[0]) return byPhone.rows[0].id;
+    } catch (phoneErr) {
+      if (phoneErr.code !== '42703') throw phoneErr;
+    }
+  }
+  return null;
+}
+
+async function insertGuest(label, phone) {
+  if (phone) {
+    try {
+      const insertedWithContact = await query(
+        'INSERT INTO guests (full_name, contact_number) VALUES ($1, $2) RETURNING id',
+        [label, phone]
+      );
+      if (insertedWithContact.rows[0]) return insertedWithContact.rows[0].id;
+    } catch (err) {
+      if (err.code !== '42703') throw err;
+      try {
+        const insertedWithPhone = await query(
+          'INSERT INTO guests (full_name, phone) VALUES ($1, $2) RETURNING id',
+          [label, phone]
+        );
+        if (insertedWithPhone.rows[0]) return insertedWithPhone.rows[0].id;
+      } catch (phoneErr) {
+        if (phoneErr.code !== '42703') throw phoneErr;
+      }
+    }
+  }
+
+  const insertedNameOnly = await query(
+    'INSERT INTO guests (full_name) VALUES ($1) RETURNING id',
+    [label]
+  );
+  return insertedNameOnly.rows[0]?.id;
+}
+
 async function resolveGuestId(body, authUser) {
   if (body.guest_id !== undefined && body.guest_id !== null && body.guest_id !== '') {
     return toPositiveInt(body.guest_id);
@@ -103,10 +151,6 @@ async function resolveGuestId(body, authUser) {
       ''
   ).trim();
 
-  const email = String(
-    body.guest_email ?? body.guestEmail ?? body.email ?? authUser?.email ?? ''
-  ).trim();
-
   const phone = String(
     body.guest_phone ??
       body.guestPhone ??
@@ -116,31 +160,14 @@ async function resolveGuestId(body, authUser) {
       ''
   ).trim();
 
-  if (!fullName && !email && !phone) {
+  if (!fullName && !phone) {
     return undefined;
   }
 
   try {
-    if (email) {
-      const byEmail = await query(
-        'SELECT id FROM guests WHERE LOWER(email) = LOWER($1) LIMIT 1',
-        [email]
-      );
-      if (byEmail.rows[0]) return byEmail.rows[0].id;
-    }
-
     if (phone) {
-      try {
-        const byPhone = await query('SELECT id FROM guests WHERE phone = $1 LIMIT 1', [phone]);
-        if (byPhone.rows[0]) return byPhone.rows[0].id;
-      } catch (err) {
-        if (err.code !== '42703') throw err;
-        const byContact = await query(
-          'SELECT id FROM guests WHERE contact_number = $1 LIMIT 1',
-          [phone]
-        );
-        if (byContact.rows[0]) return byContact.rows[0].id;
-      }
+      const existingByPhone = await findGuestByPhone(phone);
+      if (existingByPhone) return existingByPhone;
     }
 
     if (fullName) {
@@ -151,38 +178,11 @@ async function resolveGuestId(body, authUser) {
       if (byName.rows[0]) return byName.rows[0].id;
     }
 
-    const label = fullName || email || phone;
-    try {
-      const inserted = await query(
-        'INSERT INTO guests (full_name, email, phone) VALUES ($1, $2, $3) RETURNING id',
-        [label, email || null, phone || null]
-      );
-      if (inserted.rows[0]) return inserted.rows[0].id;
-    } catch (err) {
-      if (err.code === '42703') {
-        try {
-          const insertedContact = await query(
-            'INSERT INTO guests (full_name, email, contact_number) VALUES ($1, $2, $3) RETURNING id',
-            [label, email || null, phone || null]
-          );
-          if (insertedContact.rows[0]) return insertedContact.rows[0].id;
-        } catch (innerErr) {
-          if (innerErr.code !== '42703') throw innerErr;
-          const insertedNameOnly = await query(
-            'INSERT INTO guests (full_name) VALUES ($1) RETURNING id',
-            [label]
-          );
-          if (insertedNameOnly.rows[0]) return insertedNameOnly.rows[0].id;
-        }
-      } else {
-        throw err;
-      }
-    }
+    const label = fullName || phone;
+    return await insertGuest(label, phone);
   } catch (err) {
     throw badRequest(err?.message || 'Unable to resolve guest record');
   }
-
-  return undefined;
 }
 
 function normalizeReservationQuery(req, res, next) {
