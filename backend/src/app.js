@@ -2,7 +2,7 @@ const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
 const config = require('./config');
-const db = require('./db'); 
+const db = require('./db');
 const { authenticate, requireRole } = require('./middleware/auth');
 const { notFoundHandler, errorHandler } = require('./middleware/error');
 const uploadRoutes = require('./routes/uploadRoutes');
@@ -10,6 +10,7 @@ const uploadRoutes = require('./routes/uploadRoutes');
 const app = express();
 app.set('trust proxy', 1); // Render sits behind a proxy
 app.use(helmet());
+
 // CORS allows only the real frontend address (CLIENT_URL), never "*"
 // Allowed frontends: comma-separated list in config.clientUrl, plus this project's Vercel preview URLs
 const allowedOrigins = String(config.clientUrl || '')
@@ -32,8 +33,98 @@ app.use(
 );
 app.use(express.json({ limit: '100kb' }));
 
+const staff = [authenticate]; // any logged-in cashier or admin
+const admin = [authenticate, requireRole('admin')]; // FR-02: admin only
+
 // Required by Activity 15: exactly {"status":"ok"}, no database
 app.get('/api/health', (req, res) => res.json({ status: 'ok' }));
+
+app.post('/api/accommodations', admin, async (req, res, next) => {
+  try {
+    if (!db || typeof db.query !== 'function') {
+      return res.status(500).json({ error: 'Database connection unavailable' });
+    }
+
+    const accommodationType = String(req.body?.accommodationType || req.body?.category || 'room').toLowerCase();
+
+    if (accommodationType === 'cottage') {
+      const cottageName = String(
+        req.body?.name || req.body?.cottage_name || req.body?.title || ''
+      ).trim();
+      const capacity = Number(req.body?.capacity ?? req.body?.max_guests ?? 4);
+      const rate = Number(req.body?.rate ?? req.body?.price ?? req.body?.hourly_rate ?? 0);
+      const status = req.body?.status || 'available';
+
+      if (!cottageName) {
+        return res.status(400).json({ error: 'Cottage name is required' });
+      }
+      if (!Number.isFinite(capacity) || capacity <= 0) {
+        return res.status(400).json({ error: 'Capacity must be greater than 0' });
+      }
+      if (!Number.isFinite(rate) || rate < 0) {
+        return res.status(400).json({ error: 'Rate must be 0 or greater' });
+      }
+
+      const result = await db.query(
+        'INSERT INTO cottages (name, capacity, rate, status) VALUES ($1, $2, $3, $4) RETURNING *',
+        [cottageName, capacity, rate, status]
+      );
+      const created = result.rows[0];
+      return res.status(201).json({
+        ...created,
+        id: created?.id ? `cottage-${created.id}` : undefined,
+        type: 'cottage',
+      });
+    }
+
+    // Matches CREATE TABLE rooms (room_number, type, rate_per_night, weekend_rate, capacity, active)
+    const roomNumber = String(
+      req.body?.room_number || req.body?.name || req.body?.room_name || req.body?.title || ''
+    ).trim();
+    const roomType = String(req.body?.type || 'family').trim() || 'family';
+    const ratePerNight = Number(req.body?.rate_per_night ?? req.body?.rate ?? req.body?.price);
+    const weekendRate =
+      req.body?.weekend_rate === undefined || req.body?.weekend_rate === null || req.body?.weekend_rate === ''
+        ? null
+        : Number(req.body.weekend_rate);
+    const capacity = Number(req.body?.capacity ?? req.body?.max_guests);
+    const active = req.body?.active !== undefined ? Boolean(req.body.active) : req.body?.status !== 'inactive';
+
+    if (!roomNumber) {
+      return res.status(400).json({ error: 'Room number or name is required' });
+    }
+    if (!Number.isFinite(capacity) || capacity <= 0) {
+      return res.status(400).json({ error: 'Capacity must be greater than 0' });
+    }
+    if (!Number.isFinite(ratePerNight) || ratePerNight < 0) {
+      return res.status(400).json({ error: 'Rate per night must be 0 or greater' });
+    }
+    if (weekendRate !== null && (!Number.isFinite(weekendRate) || weekendRate < 0)) {
+      return res.status(400).json({ error: 'Weekend rate must be 0 or greater' });
+    }
+
+    const result = await db.query(
+      `INSERT INTO rooms (room_number, type, rate_per_night, weekend_rate, capacity, active)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       RETURNING *`,
+      [roomNumber, roomType, ratePerNight, weekendRate, capacity, active]
+    );
+
+    const created = result.rows[0];
+    return res.status(201).json({
+      ...created,
+      id: created?.id ? `room-${created.id}` : undefined,
+      name: created?.room_number,
+      rate: created?.rate_per_night,
+      status: created?.active ? 'available' : 'unavailable',
+    });
+  } catch (err) {
+    if (err?.code === '23505') {
+      return res.status(409).json({ error: 'A room with that room_number already exists' });
+    }
+    return next(err);
+  }
+});
 
 // Public read endpoints for the frontend guest/browsing pages
 app.get('/api/accommodations', async (req, res, next) => {
@@ -51,7 +142,7 @@ app.get('/api/accommodations', async (req, res, next) => {
             capacity: r.capacity ?? r.max_guests ?? r.guests ?? 2,
             rate: r.rate ?? r.price ?? r.nightly_rate ?? 0,
             status: r.status || 'available',
-            ...r
+            ...r,
           });
         }
       } catch (_) {
@@ -68,7 +159,7 @@ app.get('/api/accommodations', async (req, res, next) => {
             capacity: c.capacity ?? c.max_guests ?? c.guests ?? 4,
             rate: c.rate ?? c.price ?? c.hourly_rate ?? 0,
             status: c.status || 'available',
-            ...c
+            ...c,
           });
         }
       } catch (_) {
@@ -131,9 +222,6 @@ app.get('/api/rentals', async (req, res, next) => {
 });
 
 app.use('/api/auth', require('./routes/auth'));
-
-const staff = [authenticate]; // any logged-in cashier or admin
-const admin = [authenticate, requireRole('admin')]; // FR-02: admin only
 
 app.use('/api/upload', admin, uploadRoutes);
 app.use('/api/users', admin, require('./routes/users'));
