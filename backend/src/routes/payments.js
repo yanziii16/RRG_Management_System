@@ -2,6 +2,22 @@ const express = require('express');
 const router = express.Router();
 const db = require('../db');
 
+function normalizePaymentMethod(rawMethod) {
+  const cleaned = String(rawMethod || 'Cash').trim();
+  const lower = cleaned.toLowerCase();
+
+  if (lower === 'gcash') return 'GCash';
+  if (lower === 'cash') return 'Cash';
+  if (lower === 'bank' || lower === 'bank transfer' || lower === 'bank_transfer') {
+    return 'Bank Transfer';
+  }
+  if (lower === 'card' || lower === 'credit card' || lower === 'debit card') {
+    return 'Card';
+  }
+
+  return cleaned;
+}
+
 async function getTableColumns(tableName) {
   try {
     const res = await db.query(
@@ -125,9 +141,9 @@ router.post('/', async (req, res, next) => {
     const paymentType = String(
       req.body.paymentType ?? req.body.payment_type ?? req.body.type ?? 'Down Payment'
     ).trim();
-    const method = String(
+    const method = normalizePaymentMethod(
       req.body.method ?? req.body.paymentMethod ?? req.body.payment_method ?? 'Cash'
-    ).trim();
+    );
     const referenceCode = String(
       req.body.referenceCode ??
         req.body.reference_code ??
