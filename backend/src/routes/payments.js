@@ -88,6 +88,40 @@ function getRowStatus(row) {
   );
 }
 
+function extractProofFromRow(row) {
+  return (
+    row?.proof_image_url ??
+    row?.proofImageUrl ??
+    row?.proof_url ??
+    row?.proofUrl ??
+    row?.proof_image ??
+    row?.proofImage ??
+    row?.receipt_url ??
+    row?.receiptUrl ??
+    row?.receipt_image_url ??
+    row?.receiptImageUrl ??
+    row?.receipt_image ??
+    row?.receiptImage ??
+    row?.image_url ??
+    row?.imageUrl ??
+    ''
+  );
+}
+
+function extractRefCodeFromRow(row) {
+  return (
+    row?.reference_code ??
+    row?.referenceCode ??
+    row?.ref_code ??
+    row?.refCode ??
+    row?.reference_number ??
+    row?.referenceNumber ??
+    row?.ref_number ??
+    row?.refNumber ??
+    ''
+  );
+}
+
 function formatPayment(row, reservation = null) {
   const resId = row.reservation_id ?? row.reservationId;
   const resRef =
@@ -101,6 +135,7 @@ function formatPayment(row, reservation = null) {
     row.guestName ||
     reservation?.guest_name ||
     reservation?.guestName ||
+    reservation?.full_name ||
     '';
 
   return {
@@ -122,21 +157,10 @@ function formatPayment(row, reservation = null) {
       row.payment_method ||
       row.paymentMethod ||
       'cash',
-    referenceCode:
-      row.reference_code ||
-      row.referenceCode ||
-      row.reference_number ||
-      row.referenceNumber ||
-      '',
+    referenceCode: String(extractRefCodeFromRow(row) || ''),
     amount: Number(row.amount || 0),
     status: getRowStatus(row),
-    proofImageUrl:
-      row.proof_image_url ||
-      row.proofImageUrl ||
-      row.proof_url ||
-      row.proofUrl ||
-      row.receipt_url ||
-      '',
+    proofImageUrl: String(extractProofFromRow(row) || ''),
     notes: row.notes || '',
     createdAt: row.created_at || row.createdAt || new Date().toISOString(),
   };
@@ -232,6 +256,8 @@ router.post('/', async (req, res, next) => {
     const referenceCode = String(
       req.body.referenceCode ??
         req.body.reference_code ??
+        req.body.refCode ??
+        req.body.ref_code ??
         req.body.referenceNumber ??
         req.body.reference_number ??
         ''
@@ -241,8 +267,14 @@ router.post('/', async (req, res, next) => {
         req.body.proof_image_url ??
         req.body.proofUrl ??
         req.body.proof_url ??
+        req.body.proofImage ??
+        req.body.proof_image ??
         req.body.receiptUrl ??
         req.body.receipt_url ??
+        req.body.receiptImageUrl ??
+        req.body.receipt_image_url ??
+        req.body.receiptImage ??
+        req.body.receipt_image ??
         ''
     ).trim();
     const notes = String(req.body.notes ?? '').trim();
@@ -274,10 +306,14 @@ router.post('/', async (req, res, next) => {
       ['method', method],
       ['payment_method', method],
       ['reference_code', referenceCode],
+      ['ref_code', referenceCode],
       ['reference_number', referenceCode],
       ['proof_image_url', proofImageUrl],
       ['proof_url', proofImageUrl],
+      ['proof_image', proofImageUrl],
       ['receipt_url', proofImageUrl],
+      ['receipt_image_url', proofImageUrl],
+      ['receipt_image', proofImageUrl],
       ['amount', amount],
       ['status', status],
       ['verification_status', status],
@@ -380,7 +416,8 @@ router.patch('/:id/verify', async (req, res, next) => {
       updatedRow = updated.rows[0];
     }
 
-    const prevStatus = getRowStatus(prev);
+    const prevStatus = String(getRowStatus(prev)).toLowerCase();
+    const nextStatus = String(status).toLowerCase();
     const resId = Number(prev.reservation_id ?? prev.reservationId);
     let reservation = null;
 
@@ -391,7 +428,7 @@ router.patch('/:id/verify', async (req, res, next) => {
       } catch (_) {}
     }
 
-    if (prevStatus !== 'Approved' && status === 'Approved' && Number.isInteger(resId) && resId > 0) {
+    if (prevStatus !== 'approved' && nextStatus === 'approved' && Number.isInteger(resId) && resId > 0) {
       try {
         await db.query(
           'UPDATE reservations SET balance = GREATEST(0, COALESCE(balance, 0) - $1) WHERE id = $2',
