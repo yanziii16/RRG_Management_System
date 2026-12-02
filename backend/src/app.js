@@ -99,6 +99,49 @@ function isCottageRequest(body) {
   );
 }
 
+async function getTableColumnTypes(tableName) {
+  const res = await db.query(
+    `SELECT column_name, data_type, udt_name
+     FROM information_schema.columns
+     WHERE table_schema = 'public' AND table_name = $1`,
+    [tableName]
+  );
+  const map = new Map();
+  for (const row of res.rows || []) {
+    map.set(row.column_name, {
+      dataType: String(row.data_type || '').toLowerCase(),
+      udtName: String(row.udt_name || '').toLowerCase(),
+    });
+  }
+  return map;
+}
+
+function formatColumnValue(value, colInfo) {
+  if (!colInfo) return { cast: '', val: value };
+  const isJson = colInfo.dataType === 'json' || colInfo.dataType === 'jsonb';
+  const isArray = colInfo.dataType === 'array' || colInfo.udtName.startsWith('_');
+
+  if (isJson) {
+    return {
+      cast: `::${colInfo.dataType}`,
+      val: JSON.stringify(value ?? []),
+    };
+  }
+  if (isArray) {
+    return {
+      cast: '',
+      val: Array.isArray(value) ? value : [],
+    };
+  }
+  if (Array.isArray(value)) {
+    return {
+      cast: '',
+      val: value.join(', '),
+    };
+  }
+  return { cast: '', val: value };
+}
+
 app.post('/api/accommodations', admin, async (req, res, next) => {
   try {
     if (!db || typeof db.query !== 'function') {
@@ -161,20 +204,36 @@ app.post('/api/accommodations', admin, async (req, res, next) => {
         return res.status(400).json({ error: 'Weekend rate must be 0 or greater' });
       }
 
+      const cols = await getTableColumnTypes('cottages');
+      const candidates = [
+        ['name', cottageName],
+        ['type', cottageType],
+        ['rate', rate],
+        ['weekend_rate', weekendRate],
+        ['capacity', capacity],
+        ['active', active],
+        ['status', active ? 'available' : 'unavailable'],
+        ['images', images],
+        ['day_use_rates', dayUseRates],
+      ];
+
+      const insertCols = [];
+      const placeholders = [];
+      const values = [];
+
+      for (const [col, rawVal] of candidates) {
+        if (cols.size > 0 && !cols.has(col)) continue;
+        const formatted = formatColumnValue(rawVal, cols.get(col));
+        insertCols.push(col);
+        values.push(formatted.val);
+        placeholders.push(`$${values.length}${formatted.cast}`);
+      }
+
       const result = await db.query(
-        `INSERT INTO cottages (name, type, rate, weekend_rate, capacity, active, images, day_use_rates)
-         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb)
+        `INSERT INTO cottages (${insertCols.join(', ')})
+         VALUES (${placeholders.join(', ')})
          RETURNING *`,
-        [
-          cottageName,
-          cottageType,
-          rate,
-          weekendRate,
-          capacity,
-          active,
-          JSON.stringify(images),
-          JSON.stringify(dayUseRates),
-        ]
+        values
       );
       const created = result.rows[0];
       return res.status(201).json({
@@ -229,40 +288,62 @@ app.post('/api/accommodations', admin, async (req, res, next) => {
       return res.status(400).json({ error: 'Weekend rate must be 0 or greater' });
     }
 
+    const cols = await getTableColumnTypes('rooms');
+    const candidates = [
+      ['room_number', roomNumber],
+      ['name', roomNumber],
+      ['type', roomType],
+      ['description', description],
+      ['beds', beds],
+      ['amenities', amenities],
+      ['rate_per_night', ratePerNight],
+      ['rate', ratePerNight],
+      ['weekend_rate', weekendRate],
+      ['capacity', capacity],
+      ['active', active],
+      ['status', active ? 'available' : 'unavailable'],
+      ['images', images],
+    ];
+
+    const insertCols = [];
+    const placeholders = [];
+    const values = [];
+
+    for (const [col, rawVal] of candidates) {
+      if (cols.size > 0 && !cols.has(col)) continue;
+      const formatted = formatColumnValue(rawVal, cols.get(col));
+      insertCols.push(col);
+      values.push(formatted.val);
+      placeholders.push(`$${values.length}${formatted.cast}`);
+    }
+
     const result = await db.query(
-      `INSERT INTO rooms (room_number, type, description, beds, amenities, rate_per_night, weekend_rate, capacity, active, images)
-       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10::jsonb)
+      `INSERT INTO rooms (${insertCols.join(', ')})
+       VALUES (${placeholders.join(', ')})
        RETURNING *`,
-      [
-        roomNumber,
-        roomType,
-        description,
-        beds,
-        JSON.stringify(amenities),
-        ratePerNight,
-        weekendRate,
-        capacity,
-        active,
-        JSON.stringify(images),
-      ]
+      values
     );
 
     const created = result.rows[0];
     return res.status(201).json({
       ...created,
       id: created?.id ? `room-${created.id}` : undefined,
-      name: created?.room_number,
+      name: created?.room_number || created?.name || roomNumber,
       category: 'Room',
       description: created?.description ?? '',
       beds: created?.beds || 'Standard bedding',
       amenities: normalizeAmenities(created?.amenities),
-      rate: created?.rate_per_night,
+      rate: created?.rate_per_night ?? created?.rate ?? ratePerNight,
       images: normalizeImages(created?.images),
-      status: created?.active ? 'available' : 'unavailable',
+      status: created?.active === false ? 'unavailable' : 'available',
     });
   } catch (err) {
+    console.error('POST /api/accommodations failed:', err);
     if (err?.code === '23505') {
       return res.status(409).json({ error: 'A room with that room_number already exists' });
+    }
+    if (err?.code === '23502' || err?.code === '22P02' || err?.code === '42703') {
+      return res.status(400).json({ error: err.message });
     }
     return next(err);
   }
@@ -1169,8 +1250,8 @@ async function handleAvailabilityCheck(req, res, next) {
            FROM reservations
            WHERE cottage_id = $1
              AND COALESCE(LOWER(status), '') NOT IN ('cancelled', 'canceled', 'rejected')
-             AND COALESCE(check_in, date) < $3
-             AND COALESCE(check_out, check_in, date) > $2`,
+             AND check_in < $3
+             AND COALESCE(check_out, check_in) > $2`,
           [numericId, checkIn, checkOut]
         );
         conflictCount = rows[0]?.count ?? 0;
@@ -1180,7 +1261,7 @@ async function handleAvailabilityCheck(req, res, next) {
            FROM reservations
            WHERE cottage_id = $1
              AND COALESCE(LOWER(status), '') NOT IN ('cancelled', 'canceled', 'rejected')
-             AND COALESCE(date::text, check_in::text) = $2::text
+             AND check_in::text = $2::text
              AND LOWER(COALESCE(session, '')) = $3`,
           [numericId, checkIn, session]
         );
@@ -1191,7 +1272,7 @@ async function handleAvailabilityCheck(req, res, next) {
            FROM reservations
            WHERE cottage_id = $1
              AND COALESCE(LOWER(status), '') NOT IN ('cancelled', 'canceled', 'rejected')
-             AND COALESCE(date::text, check_in::text) = $2::text`,
+             AND check_in::text = $2::text`,
           [numericId, checkIn]
         );
         conflictCount = rows[0]?.count ?? 0;
