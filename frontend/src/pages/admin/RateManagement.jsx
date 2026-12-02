@@ -7,32 +7,43 @@ import { useReservations } from "../../hooks/useReservations";
 import { accommodationService } from "../../services/accommodationService";
 import { extractErrorMessage } from "../../services/api";
 import { rentalService } from "../../services/rentalService";
+
+const getDefaultDraft = (acc) => {
+  const dayUseRates = acc?.dayUseRates || {};
+  return {
+    ratePerNight: Number(acc?.ratePerNight ?? acc?.rate_per_night ?? acc?.rate ?? 0),
+    Morning: Number(dayUseRates.Morning ?? dayUseRates.morning ?? acc?.morningRate ?? acc?.morning_rate ?? 0),
+    Afternoon: Number(dayUseRates.Afternoon ?? dayUseRates.afternoon ?? acc?.afternoonRate ?? acc?.afternoon_rate ?? 0),
+    Night: Number(dayUseRates.Night ?? dayUseRates.night ?? acc?.nightRate ?? acc?.night_rate ?? 0),
+  };
+};
+
 const RateManagement = () => {
   const { accommodations, rentals, loading, refreshPublicData } = useReservations();
   const { notify } = useNotification();
   const [accDrafts, setAccDrafts] = useState({});
   const [rentalDrafts, setRentalDrafts] = useState({});
   const [savingId, setSavingId] = useState(null);
+
+  const safeAccommodations = Array.isArray(accommodations) ? accommodations : [];
+  const safeRentals = Array.isArray(rentals) ? rentals : [];
+
   useEffect(() => {
     const aMap = {};
-    accommodations.forEach((a) => {
-      aMap[a.id] = {
-        ratePerNight: a.ratePerNight,
-        Morning: a.dayUseRates.Morning,
-        Afternoon: a.dayUseRates.Afternoon,
-        Night: a.dayUseRates.Night
-      };
+    safeAccommodations.forEach((a) => {
+      aMap[a.id] = getDefaultDraft(a);
     });
     setAccDrafts(aMap);
+
     const rMap = {};
-    rentals.forEach((r) => {
-      rMap[r.id] = r.price;
+    safeRentals.forEach((r) => {
+      rMap[r.id] = Number(r?.price ?? r?.rate ?? 0);
     });
     setRentalDrafts(rMap);
   }, [accommodations, rentals]);
+
   const saveAccommodationRate = async (acc) => {
-    const draft = accDrafts[acc.id];
-    if (!draft) return;
+    const draft = accDrafts[acc.id] || getDefaultDraft(acc);
     setSavingId(acc.id);
     try {
       await accommodationService.update(acc.id, {
@@ -40,8 +51,8 @@ const RateManagement = () => {
         dayUseRates: {
           Morning: Number(draft.Morning) || 0,
           Afternoon: Number(draft.Afternoon) || 0,
-          Night: Number(draft.Night) || 0
-        }
+          Night: Number(draft.Night) || 0,
+        },
       });
       await refreshPublicData();
       notify(`Rates updated for ${acc.name}.`, "success");
@@ -51,8 +62,9 @@ const RateManagement = () => {
       setSavingId(null);
     }
   };
+
   const saveRentalRate = async (rental) => {
-    const price = rentalDrafts[rental.id];
+    const price = rentalDrafts[rental.id] ?? rental.price ?? 0;
     setSavingId(rental.id);
     try {
       await rentalService.update(rental.id, { price: Number(price) || 0 });
@@ -64,16 +76,16 @@ const RateManagement = () => {
       setSavingId(null);
     }
   };
-  if (loading) return <Loading />;
-  return <div className="space-y-8">
-      <AdminPageHeader
-    title="Rate Management"
-    subtitle="Update nightly room rates, cottage day-use session pricing, and resort rental fees."
-  />
 
-      {
-    /* Room & Cottage Rates */
-  }
+  if (loading) return <Loading />;
+
+  return (
+    <div className="space-y-8">
+      <AdminPageHeader
+        title="Rate Management"
+        subtitle="Update nightly room rates, cottage day-use session pricing, and resort rental fees."
+      />
+
       <div className="bg-white border border-[#DCE5E3] rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-[#E8EEEC]">
           <h2 className="text-sm font-semibold text-[#152423]">
@@ -94,88 +106,98 @@ const RateManagement = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#EEF2F1]">
-              {accommodations.map((acc) => {
-    const draft = accDrafts[acc.id] || {
-      ratePerNight: acc.ratePerNight,
-      Morning: acc.dayUseRates.Morning,
-      Afternoon: acc.dayUseRates.Afternoon,
-      Night: acc.dayUseRates.Night
-    };
-    return <tr key={acc.id}>
-                    <td className="px-4 py-3 font-medium text-[#152423]">{acc.name}</td>
-                    <td className="px-4 py-3 text-[#5A6D6B]">{acc.category}</td>
-                    <td className="px-4 py-3">
-                      <input
-      type="number"
-      min={0}
-      disabled={acc.bookingMode === "day_use"}
-      value={draft.ratePerNight}
-      onChange={(e) => setAccDrafts((prev) => ({
-        ...prev,
-        [acc.id]: { ...draft, ratePerNight: Number(e.target.value) }
-      }))}
-      className="w-24 px-2.5 py-1.5 border border-[#DCE5E3] rounded-md tabular-nums disabled:bg-[#F5F8F7] disabled:text-[#8A9A98]"
-    />
-                    </td>
-                    <td className="px-4 py-3">
-                      <input
-      type="number"
-      min={0}
-      disabled={acc.bookingMode === "overnight"}
-      value={draft.Morning}
-      onChange={(e) => setAccDrafts((prev) => ({
-        ...prev,
-        [acc.id]: { ...draft, Morning: Number(e.target.value) }
-      }))}
-      className="w-24 px-2.5 py-1.5 border border-[#DCE5E3] rounded-md tabular-nums disabled:bg-[#F5F8F7] disabled:text-[#8A9A98]"
-    />
-                    </td>
-                    <td className="px-4 py-3">
-                      <input
-      type="number"
-      min={0}
-      disabled={acc.bookingMode === "overnight"}
-      value={draft.Afternoon}
-      onChange={(e) => setAccDrafts((prev) => ({
-        ...prev,
-        [acc.id]: { ...draft, Afternoon: Number(e.target.value) }
-      }))}
-      className="w-24 px-2.5 py-1.5 border border-[#DCE5E3] rounded-md tabular-nums disabled:bg-[#F5F8F7] disabled:text-[#8A9A98]"
-    />
-                    </td>
-                    <td className="px-4 py-3">
-                      <input
-      type="number"
-      min={0}
-      disabled={acc.bookingMode === "overnight"}
-      value={draft.Night}
-      onChange={(e) => setAccDrafts((prev) => ({
-        ...prev,
-        [acc.id]: { ...draft, Night: Number(e.target.value) }
-      }))}
-      className="w-24 px-2.5 py-1.5 border border-[#DCE5E3] rounded-md tabular-nums disabled:bg-[#F5F8F7] disabled:text-[#8A9A98]"
-    />
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      <Button
-      type="button"
-      size="sm"
-      loading={savingId === acc.id}
-      onClick={() => saveAccommodationRate(acc)}
-    >
-                        Update
-                      </Button>
-                    </td>
-                  </tr>;
-  })}
+              {safeAccommodations.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-6 text-center text-[#5A6D6B]">
+                    No accommodations found.
+                  </td>
+                </tr>
+              ) : (
+                safeAccommodations.map((acc) => {
+                  const draft = accDrafts[acc.id] || getDefaultDraft(acc);
+                  return (
+                    <tr key={acc.id}>
+                      <td className="px-4 py-3 font-medium text-[#152423]">{acc.name}</td>
+                      <td className="px-4 py-3 text-[#5A6D6B]">{acc.category}</td>
+                      <td className="px-4 py-3">
+                        <input
+                          type="number"
+                          min={0}
+                          disabled={acc.bookingMode === "day_use"}
+                          value={draft.ratePerNight}
+                          onChange={(e) =>
+                            setAccDrafts((prev) => ({
+                              ...prev,
+                              [acc.id]: { ...draft, ratePerNight: Number(e.target.value) },
+                            }))
+                          }
+                          className="w-24 px-2.5 py-1.5 border border-[#DCE5E3] rounded-md tabular-nums disabled:bg-[#F5F8F7] disabled:text-[#8A9A98]"
+                        />
+                      </td>
+                      <td className="px-4 py-3">
+                        <input
+                          type="number"
+                          min={0}
+                          disabled={acc.bookingMode === "overnight"}
+                          value={draft.Morning}
+                          onChange={(e) =>
+                            setAccDrafts((prev) => ({
+                              ...prev,
+                              [acc.id]: { ...draft, Morning: Number(e.target.value) },
+                            }))
+                          }
+                          className="w-24 px-2.5 py-1.5 border border-[#DCE5E3] rounded-md tabular-nums disabled:bg-[#F5F8F7] disabled:text-[#8A9A98]"
+                        />
+                      </td>
+                      <td className="px-4 py-3">
+                        <input
+                          type="number"
+                          min={0}
+                          disabled={acc.bookingMode === "overnight"}
+                          value={draft.Afternoon}
+                          onChange={(e) =>
+                            setAccDrafts((prev) => ({
+                              ...prev,
+                              [acc.id]: { ...draft, Afternoon: Number(e.target.value) },
+                            }))
+                          }
+                          className="w-24 px-2.5 py-1.5 border border-[#DCE5E3] rounded-md tabular-nums disabled:bg-[#F5F8F7] disabled:text-[#8A9A98]"
+                        />
+                      </td>
+                      <td className="px-4 py-3">
+                        <input
+                          type="number"
+                          min={0}
+                          disabled={acc.bookingMode === "overnight"}
+                          value={draft.Night}
+                          onChange={(e) =>
+                            setAccDrafts((prev) => ({
+                              ...prev,
+                              [acc.id]: { ...draft, Night: Number(e.target.value) },
+                            }))
+                          }
+                          className="w-24 px-2.5 py-1.5 border border-[#DCE5E3] rounded-md tabular-nums disabled:bg-[#F5F8F7] disabled:text-[#8A9A98]"
+                        />
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        <Button
+                          type="button"
+                          size="sm"
+                          loading={savingId === acc.id}
+                          onClick={() => saveAccommodationRate(acc)}
+                        >
+                          Update
+                        </Button>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
             </tbody>
           </table>
         </div>
       </div>
 
-      {
-    /* Rental Rates */
-  }
       <div className="bg-white border border-[#DCE5E3] rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-[#E8EEEC]">
           <h2 className="text-sm font-semibold text-[#152423]">Rental Item Rates</h2>
@@ -192,39 +214,52 @@ const RateManagement = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#EEF2F1]">
-              {rentals.map((ren) => <tr key={ren.id}>
-                  <td className="px-4 py-3 font-medium text-[#152423]">{ren.name}</td>
-                  <td className="px-4 py-3 text-[#5A6D6B]">{ren.category}</td>
-                  <td className="px-4 py-3 text-[#5A6D6B]">{ren.unitLabel}</td>
-                  <td className="px-4 py-3">
-                    <input
-    type="number"
-    min={0}
-    value={rentalDrafts[ren.id] ?? ren.price}
-    onChange={(e) => setRentalDrafts((prev) => ({
-      ...prev,
-      [ren.id]: Number(e.target.value)
-    }))}
-    className="w-28 px-2.5 py-1.5 border border-[#DCE5E3] rounded-md tabular-nums"
-  />
+              {safeRentals.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="px-4 py-6 text-center text-[#5A6D6B]">
+                    No rental items found.
                   </td>
-                  <td className="px-4 py-3 text-right">
-                    <Button
-    type="button"
-    size="sm"
-    loading={savingId === ren.id}
-    onClick={() => saveRentalRate(ren)}
-  >
-                      Update
-                    </Button>
-                  </td>
-                </tr>)}
+                </tr>
+              ) : (
+                safeRentals.map((ren) => (
+                  <tr key={ren.id}>
+                    <td className="px-4 py-3 font-medium text-[#152423]">{ren.name}</td>
+                    <td className="px-4 py-3 text-[#5A6D6B]">{ren.category}</td>
+                    <td className="px-4 py-3 text-[#5A6D6B]">{ren.unitLabel || ren.unit_label || "-"}</td>
+                    <td className="px-4 py-3">
+                      <input
+                        type="number"
+                        min={0}
+                        value={rentalDrafts[ren.id] ?? ren.price ?? 0}
+                        onChange={(e) =>
+                          setRentalDrafts((prev) => ({
+                            ...prev,
+                            [ren.id]: Number(e.target.value),
+                          }))
+                        }
+                        className="w-28 px-2.5 py-1.5 border border-[#DCE5E3] rounded-md tabular-nums"
+                      />
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      <Button
+                        type="button"
+                        size="sm"
+                        loading={savingId === ren.id}
+                        onClick={() => saveRentalRate(ren)}
+                      >
+                        Update
+                      </Button>
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>
       </div>
-    </div>;
+    </div>
+  );
 };
-export {
-  RateManagement
-};
+
+export { RateManagement };
+export default RateManagement;
