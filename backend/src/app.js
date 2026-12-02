@@ -1101,7 +1101,7 @@ app.use('/api/auth', require('./routes/auth'));
 app.use('/api/upload', admin, uploadRoutes);
 app.use('/api/users', admin, require('./routes/users'));
 app.use('/api/rates', admin, require('./routes/rates'));
-app.use('/api/settings', admin, require('./routes/settings'));
+app.use('/api/settings', authenticate, require('./routes/settings'));
 
 app.use('/api/cottages', staff, require('./routes/cottages'));
 app.use('/api/rooms', staff, require('./routes/rooms'));
