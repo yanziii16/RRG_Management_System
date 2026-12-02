@@ -28,6 +28,34 @@ const listSchema = z.object({
 
 const summarySchema = z.object({ date: date.optional(), session: session.optional() });
 
+function normalizeGuestCountInput(req, _res, next) {
+  if (req.body && typeof req.body === 'object') {
+    if (typeof req.body.session === 'string') {
+      req.body.session = req.body.session.trim().toLowerCase();
+    }
+    if (typeof req.body.category === 'string' && req.body.category.trim()) {
+      req.body.category = req.body.category.trim().toLowerCase();
+    }
+    if (Array.isArray(req.body.entries)) {
+      req.body.entries = req.body.entries.map((item) =>
+        item && typeof item === 'object' && typeof item.category === 'string' && item.category.trim()
+          ? { ...item, category: item.category.trim().toLowerCase() }
+          : item
+      );
+    }
+  }
+
+  if (req.query && typeof req.query === 'object') {
+    if (typeof req.query.session === 'string') {
+      req.query.session = req.query.session.trim().toLowerCase();
+    }
+  }
+
+  next();
+}
+
+router.use(normalizeGuestCountInput);
+
 async function sessionTotal(day, slot) {
   const { rows } = await query(
     'SELECT COALESCE(SUM(guests), 0) AS total FROM guest_counts WHERE count_date = $1 AND session = $2',
