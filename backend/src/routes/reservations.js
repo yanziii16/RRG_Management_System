@@ -3,7 +3,7 @@ const { z } = require('zod');
 const { query } = require('../db');
 const validate = require('../middleware/validate');
 const asyncHandler = require('../utils/asyncHandler');
-const { badRequest, notFound } = require('../utils/errors');
+const { badRequest, forbidden, notFound } = require('../utils/errors');
 const { id, posInt, date, session, idParam } = require('../schemas');
 const service = require('../services/reservations');
 
@@ -83,6 +83,101 @@ function getAuthUserId(user) {
   if (candidate === null || candidate === undefined || candidate === '') return null;
   const parsed = Number(candidate);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : candidate;
+}
+
+function isStaffOrAdmin(user) {
+  const role = String(user?.role || '').trim().toLowerCase();
+  return role === 'admin' || role === 'staff';
+}
+
+async function resolveGuestIdsForUser(authUser) {
+  const ids = new Set();
+  const userId = getAuthUserId(authUser);
+
+  if (userId) {
+    try {
+      const byCreator = await query(
+        'SELECT DISTINCT guest_id FROM reservations WHERE created_by = $1 AND guest_id IS NOT NULL',
+        [userId]
+      );
+      for (const row of byCreator.rows || []) {
+        if (row.guest_id) ids.add(Number(row.guest_id));
+      }
+    } catch (_) {}
+  }
+
+  const fullName = String(
+    authUser?.full_name ??
+      authUser?.fullName ??
+      authUser?.name ??
+      authUser?.username ??
+      ''
+  ).trim();
+
+  if (fullName) {
+    try {
+      const byName = await query(
+        'SELECT id FROM guests WHERE LOWER(full_name) = LOWER($1)',
+        [fullName]
+      );
+      for (const row of byName.rows || []) {
+        if (row.id) ids.add(Number(row.id));
+      }
+    } catch (_) {}
+  }
+
+  const phone = String(
+    authUser?.phone ??
+      authUser?.contact_number ??
+      authUser?.contactNumber ??
+      ''
+  ).trim();
+
+  if (phone) {
+    try {
+      const byContact = await query(
+        'SELECT id FROM guests WHERE contact_number = $1',
+        [phone]
+      );
+      for (const row of byContact.rows || []) {
+        if (row.id) ids.add(Number(row.id));
+      }
+    } catch (err) {
+      if (err.code === '42703') {
+        try {
+          const byPhone = await query('SELECT id FROM guests WHERE phone = $1', [phone]);
+          for (const row of byPhone.rows || []) {
+            if (row.id) ids.add(Number(row.id));
+          }
+        } catch (_) {}
+      }
+    }
+  }
+
+  return Array.from(ids).filter((n) => Number.isInteger(n) && n > 0);
+}
+
+async function canAccessReservation(reservation, authUser) {
+  if (!reservation) return false;
+  if (isStaffOrAdmin(authUser)) return true;
+
+  const userId = getAuthUserId(authUser);
+  const creatorId =
+    reservation.created_by ?? reservation.createdBy ?? reservation.user_id ?? null;
+
+  if (userId && creatorId && String(creatorId) === String(userId)) {
+    return true;
+  }
+
+  const resGuestId = Number(reservation.guest_id ?? reservation.guestId);
+  if (Number.isInteger(resGuestId) && resGuestId > 0) {
+    const allowedGuestIds = await resolveGuestIdsForUser(authUser);
+    if (allowedGuestIds.includes(resGuestId)) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 async function findGuestByPhone(phone) {
@@ -279,7 +374,25 @@ router.get(
   '/',
   normalizeReservationQuery,
   validate(listSchema, 'query'),
-  asyncHandler(async (req, res) => res.json(await service.listReservations(req.query)))
+  asyncHandler(async (req, res) => {
+    const rows = await service.listReservations(req.query);
+    if (isStaffOrAdmin(req.user)) {
+      return res.json(rows);
+    }
+
+    const userId = getAuthUserId(req.user);
+    const allowedGuestIds = await resolveGuestIdsForUser(req.user);
+
+    const filtered = (rows || []).filter((r) => {
+      const creatorId = r.created_by ?? r.createdBy ?? r.user_id ?? null;
+      const matchesUser = userId && creatorId && String(creatorId) === String(userId);
+      const matchesGuest =
+        r.guest_id && allowedGuestIds.includes(Number(r.guest_id));
+      return Boolean(matchesUser || matchesGuest);
+    });
+
+    return res.json(filtered);
+  })
 );
 
 router.post(
@@ -303,6 +416,10 @@ router.get(
   asyncHandler(async (req, res) => {
     const reservation = await service.getReservation(req.params.id);
     if (!reservation) throw notFound('Reservation not found');
+    if (!(await canAccessReservation(reservation, req.user))) {
+      throw forbidden('You do not have access to this reservation');
+    }
+
     let rentals = [];
     try {
       rentals = (
@@ -329,6 +446,10 @@ router.get(
   asyncHandler(async (req, res) => {
     const r = await service.getReservation(req.params.id);
     if (!r) throw notFound('Reservation not found');
+    if (!(await canAccessReservation(r, req.user))) {
+      throw forbidden('You do not have access to this reservation');
+    }
+
     res.json({
       reservation_id: r.id,
       base_total: r.base_total,
