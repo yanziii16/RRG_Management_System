@@ -12,6 +12,14 @@ import { reservationService } from "../../services/reservationService";
 import { formatPesoExact } from "../../utils/currencyUtils";
 import { formatDateDisplay, formatDateTimeDisplay } from "../../utils/dateUtils";
 
+const CANCELLABLE_STATUSES = new Set([
+  "pending",
+  "confirmed",
+  "reserved",
+  "awaiting_payment",
+  "unpaid",
+]);
+
 function calcNights(checkIn, checkOut) {
   if (!checkIn || !checkOut) return 1;
   const start = new Date(`${checkIn}T00:00:00`);
@@ -77,6 +85,14 @@ function getPaymentStatus(r) {
   return "Unpaid";
 }
 
+function canCancelReservation(reservation) {
+  const normalized = String(reservation?.status || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_");
+  return CANCELLABLE_STATUSES.has(normalized);
+}
+
 const MyReservations = () => {
   const { reservations, payments, accommodations, loading, refreshAll } = useReservations();
   const { notify } = useNotification();
@@ -91,16 +107,25 @@ const MyReservations = () => {
 
   const filtered = useMemo(() => {
     if (filterStatus === "All") return safeReservations;
+    if (filterStatus === "Pending") {
+      return safeReservations.filter((r) =>
+        ["pending", "reserved", "awaiting_payment"].includes(
+          String(r.status || "").trim().toLowerCase()
+        )
+      );
+    }
     if (filterStatus === "Confirmed") {
       return safeReservations.filter((r) =>
-        ["Confirmed", "Checked-In", "Completed", "confirmed", "checked_in", "completed"].includes(
-          r.status
+        ["confirmed", "checked_in", "checked-in", "completed"].includes(
+          String(r.status || "").trim().toLowerCase()
         )
       );
     }
     if (filterStatus === "Cancelled") {
       return safeReservations.filter((r) =>
-        ["Cancelled", "Rejected", "cancelled", "rejected"].includes(r.status)
+        ["cancelled", "canceled", "rejected"].includes(
+          String(r.status || "").trim().toLowerCase()
+        )
       );
     }
     return safeReservations.filter(
@@ -127,7 +152,14 @@ const MyReservations = () => {
     if (!cancelTarget) return;
     setCancelling(true);
     try {
-      await reservationService.updateStatus(cancelTarget, "Cancelled");
+      if (typeof reservationService?.cancel === "function") {
+        await reservationService.cancel(cancelTarget);
+      } else if (typeof reservationService?.updateStatus === "function") {
+        await reservationService.updateStatus(cancelTarget, "cancelled");
+      } else {
+        throw new Error("Cancellation service is unavailable.");
+      }
+
       await refreshAll();
       notify("Reservation cancelled.", "info");
     } catch (err) {
@@ -389,11 +421,10 @@ const MyReservations = () => {
               <div className="flex flex-col gap-2 pt-2">
                 {activeBalance > 0 &&
                   ![
-                    "Cancelled",
-                    "Rejected",
                     "cancelled",
-                    "rejected"
-                  ].includes(activeReservation.status) && (
+                    "canceled",
+                    "rejected",
+                  ].includes(String(activeReservation.status || "").toLowerCase()) && (
                     <Link
                       to={`/payment/${activeReservation.id}`}
                       className="w-full py-2.5 px-4 text-center text-sm font-medium text-white bg-[#143E3B] rounded-lg hover:bg-[#0E2E2B] transition-colors"
@@ -402,16 +433,15 @@ const MyReservations = () => {
                     </Link>
                   )}
 
-                {["Pending", "Confirmed", "pending", "confirmed"].includes(
-                  activeReservation.status
-                ) && (
+                {canCancelReservation(activeReservation) && (
                   <Button
                     type="button"
                     variant="outline"
+                    disabled={cancelling}
                     onClick={() => setCancelTarget(activeReservation.id)}
                     className="w-full text-red-700 border-red-200 hover:bg-red-50"
                   >
-                    Cancel Reservation
+                    {cancelling ? "Cancelling..." : "Cancel Reservation"}
                   </Button>
                 )}
               </div>
