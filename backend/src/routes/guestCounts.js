@@ -1,5 +1,3 @@
-// Counts of walk-in guests entering (the resort gives no tickets, staff only record the count).
-// FR-03, FR-04, FR-05. A count can be split by guest category: adult, kid, senior_pwd (SRS 1.3).
 const router = require('express').Router();
 const { z } = require('zod');
 const { query, withTransaction } = require('../db');
@@ -13,7 +11,6 @@ const { SESSIONS, posInt, date, session, category } = require('../schemas');
 
 const entrySchema = z.object({ guests: posInt, category: category.optional() });
 
-// Send either { session, guests, category? } or { session, entries: [{ guests, category? }, ...] }
 const createSchema = z
   .object({
     session,
@@ -23,6 +20,11 @@ const createSchema = z
     entries: z.array(entrySchema).min(1).max(10).optional(),
   })
   .refine((d) => d.entries || d.guests !== undefined, { message: 'required', path: ['guests'] });
+
+const listSchema = z.object({
+  date: date.optional(),
+  session: session.optional(),
+});
 
 const summarySchema = z.object({ date: date.optional(), session: session.optional() });
 
@@ -34,7 +36,6 @@ async function sessionTotal(day, slot) {
   return rows[0].total;
 }
 
-// The most specific entrance rate wins: same category and session, then category only, then session only, then general
 const RATE_SQL = `
   SELECT * FROM rates
   WHERE kind = 'entrance' AND active
@@ -43,7 +44,36 @@ const RATE_SQL = `
   ORDER BY (category IS NULL), (session IS NULL)
   LIMIT 1`;
 
-// POST /api/guest-counts
+router.get(
+  '/',
+  validate(listSchema, 'query'),
+  asyncHandler(async (req, res) => {
+    const conditions = [];
+    const params = [];
+
+    if (req.query.date) {
+      params.push(req.query.date);
+      conditions.push(`count_date = $${params.length}`);
+    }
+
+    if (req.query.session) {
+      params.push(req.query.session);
+      conditions.push(`session = $${params.length}`);
+    }
+
+    const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+    const { rows } = await query(
+      `SELECT id, count_date, session, guests, category, fee_total, recorded_by
+       FROM guest_counts
+       ${whereClause}
+       ORDER BY count_date DESC, id DESC`,
+      params
+    );
+
+    res.json(rows);
+  })
+);
+
 router.post(
   '/',
   validate(createSchema),
@@ -89,7 +119,6 @@ router.post(
   })
 );
 
-// GET /api/guest-counts/summary?date=&session=
 router.get(
   '/summary',
   validate(summarySchema, 'query'),
