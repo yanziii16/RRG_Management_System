@@ -77,6 +77,9 @@ app.post('/api/accommodations', admin, async (req, res, next) => {
           req.body?.title ||
           ''
       ).trim();
+      const cottageType =
+        String(req.body?.type || req.body?.cottage_type || 'standard').trim() ||
+        'standard';
       const capacity = Number(
         req.body?.capacity ?? req.body?.max_guests ?? req.body?.guests ?? 4
       );
@@ -90,7 +93,14 @@ app.post('/api/accommodations', admin, async (req, res, next) => {
         req.body?.rate_per_night ??
         0;
       const rate = parseOptionalNonNegativeNumber(rawRate);
-      const status = String(req.body?.status || 'available').trim() || 'available';
+      const rawWeekendRate = req.body?.weekend_rate ?? req.body?.weekendRate;
+      const weekendRate = parseOptionalNonNegativeNumber(rawWeekendRate);
+      const active =
+        req.body?.active !== undefined
+          ? Boolean(req.body.active)
+          : req.body?.isAvailable !== undefined
+            ? Boolean(req.body.isAvailable) && req.body?.status !== 'Maintenance'
+            : req.body?.status !== 'inactive' && req.body?.status !== 'Unavailable';
 
       if (!cottageName) {
         return res.status(400).json({ error: 'Cottage or unit name is required' });
@@ -101,17 +111,24 @@ app.post('/api/accommodations', admin, async (req, res, next) => {
       if (rate === null || Number.isNaN(rate)) {
         return res.status(400).json({ error: 'Rate must be 0 or greater' });
       }
+      if (Number.isNaN(weekendRate)) {
+        return res.status(400).json({ error: 'Weekend rate must be 0 or greater' });
+      }
 
       const result = await db.query(
-        'INSERT INTO cottages (name, capacity, rate, status) VALUES ($1, $2, $3, $4) RETURNING *',
-        [cottageName, capacity, rate, status]
+        `INSERT INTO cottages (name, type, rate, weekend_rate, capacity, active)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING *`,
+        [cottageName, cottageType, rate, weekendRate, capacity, active]
       );
       const created = result.rows[0];
       return res.status(201).json({
         ...created,
         id: created?.id ? `cottage-${created.id}` : undefined,
         type: 'cottage',
+        cottage_type: created?.type,
         category: 'Cottage',
+        status: created?.active ? 'available' : 'unavailable',
       });
     }
 
@@ -204,14 +221,16 @@ app.get('/api/accommodations', async (req, res, next) => {
       try {
         const cottagesRes = await db.query('SELECT * FROM cottages ORDER BY id ASC');
         for (const c of cottagesRes.rows || []) {
+          const isActive = c.active !== undefined ? Boolean(c.active) : true;
           items.push({
             ...c,
             id: c.id ? `cottage-${c.id}` : undefined,
             type: 'cottage',
+            cottage_type: c.type,
             name: c.name || c.cottage_name || c.title || 'Cottage',
             capacity: c.capacity ?? c.max_guests ?? c.guests ?? 4,
             rate: c.rate ?? c.price ?? c.hourly_rate ?? 0,
-            status: c.status || 'available',
+            status: c.status || (isActive ? 'available' : 'unavailable'),
           });
         }
       } catch (_) {
@@ -253,6 +272,9 @@ async function handleUpdateAccommodation(req, res, next) {
           existing.name ??
           ''
       ).trim();
+      const cottageType =
+        String(req.body?.type ?? req.body?.cottage_type ?? existing.type ?? 'standard').trim() ||
+        'standard';
       const capacity = Number(
         req.body?.capacity ?? req.body?.max_guests ?? existing.capacity ?? 4
       );
@@ -265,7 +287,21 @@ async function handleUpdateAccommodation(req, res, next) {
         existing.rate ??
         0;
       const rate = parseOptionalNonNegativeNumber(rawRate);
-      const status = String(req.body?.status ?? existing.status ?? 'available').trim();
+      const rawWeekendRate =
+        req.body?.weekend_rate !== undefined
+          ? req.body.weekend_rate
+          : req.body?.weekendRate !== undefined
+            ? req.body.weekendRate
+            : existing.weekend_rate;
+      const weekendRate = parseOptionalNonNegativeNumber(rawWeekendRate);
+      const active =
+        req.body?.isAvailable !== undefined
+          ? Boolean(req.body.isAvailable) && req.body?.status !== 'Maintenance'
+          : req.body?.active !== undefined
+            ? Boolean(req.body.active)
+            : req.body?.status !== undefined
+              ? req.body.status !== 'inactive' && req.body.status !== 'Unavailable'
+              : Boolean(existing.active);
 
       if (!cottageName) {
         return res.status(400).json({ error: 'Cottage name is required' });
@@ -276,13 +312,16 @@ async function handleUpdateAccommodation(req, res, next) {
       if (rate === null || Number.isNaN(rate)) {
         return res.status(400).json({ error: 'Rate must be 0 or greater' });
       }
+      if (Number.isNaN(weekendRate)) {
+        return res.status(400).json({ error: 'Weekend rate must be 0 or greater' });
+      }
 
       const updated = await db.query(
         `UPDATE cottages
-         SET name = $1, capacity = $2, rate = $3, status = $4
-         WHERE id = $5
+         SET name = $1, type = $2, rate = $3, weekend_rate = $4, capacity = $5, active = $6
+         WHERE id = $7
          RETURNING *`,
-        [cottageName, capacity, rate, status, cottageId]
+        [cottageName, cottageType, rate, weekendRate, capacity, active, cottageId]
       );
 
       const row = updated.rows[0];
@@ -290,7 +329,9 @@ async function handleUpdateAccommodation(req, res, next) {
         ...row,
         id: `cottage-${row.id}`,
         type: 'cottage',
+        cottage_type: row.type,
         category: 'Cottage',
+        status: row.active ? 'available' : 'unavailable',
       });
     }
 
