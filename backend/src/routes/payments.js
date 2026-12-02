@@ -437,6 +437,20 @@ router.patch('/:id/verify', async (req, res, next) => {
       } catch (balErr) {
         if (balErr.code !== '42703') throw balErr;
       }
+    } else if (
+      prevStatus === 'approved' &&
+      nextStatus !== 'approved' &&
+      Number.isInteger(resId) &&
+      resId > 0
+    ) {
+      try {
+        await db.query(
+          'UPDATE reservations SET balance = COALESCE(balance, 0) + $1 WHERE id = $2',
+          [Number(prev.amount || 0), resId]
+        );
+      } catch (balErr) {
+        if (balErr.code !== '42703') throw balErr;
+      }
     }
 
     return res.json(formatPayment(updatedRow, reservation));

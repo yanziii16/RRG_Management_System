@@ -20,6 +20,13 @@ const CANCELLABLE_STATUSES = new Set([
   "unpaid",
 ]);
 
+function normalizeStatus(status) {
+  return String(status || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_");
+}
+
 function calcNights(checkIn, checkOut) {
   if (!checkIn || !checkOut) return 1;
   const start = new Date(`${checkIn}T00:00:00`);
@@ -66,31 +73,47 @@ function getTotal(r) {
   return Number(r.totalAmount ?? r.total ?? 0);
 }
 
-function getPaid(r) {
+function getApprovedPaidFromList(reservation, allPayments) {
+  if (!reservation || !Array.isArray(allPayments)) return null;
+  const resPayments = allPayments.filter(
+    (p) => Number(p.reservationId ?? p.reservation_id) === Number(reservation.id)
+  );
+  if (resPayments.length === 0) return null;
+
+  return resPayments
+    .filter((p) => normalizeStatus(p.status) === "approved")
+    .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+}
+
+function getPaid(r, allPayments = []) {
+  const computedApproved = getApprovedPaidFromList(r, allPayments);
+  if (computedApproved !== null) return computedApproved;
   return Number(r.amountPaid ?? r.paidTotal ?? r.paid_total ?? 0);
 }
 
-function getBalance(r) {
+function getBalance(r, allPayments = []) {
   const total = getTotal(r);
-  const paid = getPaid(r);
-  return Number(r.balance ?? Math.max(0, total - paid));
+  const paid = getPaid(r, allPayments);
+  return Math.max(0, Number((total - paid).toFixed(2)));
 }
 
-function getPaymentStatus(r) {
+function getPaymentStatus(r, allPayments = []) {
+  const resStatus = normalizeStatus(r?.status);
+  if (["cancelled", "canceled", "rejected"].includes(resStatus)) {
+    return getPaid(r, allPayments) > 0 ? "Partial" : "Unpaid";
+  }
+
   if (r.paymentStatus || r.payment_status) return r.paymentStatus || r.payment_status;
   const total = getTotal(r);
-  const balance = getBalance(r);
+  const paid = getPaid(r, allPayments);
+  const balance = getBalance(r, allPayments);
   if (total > 0 && balance <= 0) return "Paid";
-  if (getPaid(r) > 0) return "Partial";
+  if (paid > 0) return "Partial";
   return "Unpaid";
 }
 
 function canCancelReservation(reservation) {
-  const normalized = String(reservation?.status || "")
-    .trim()
-    .toLowerCase()
-    .replace(/[\s-]+/g, "_");
-  return CANCELLABLE_STATUSES.has(normalized);
+  return CANCELLABLE_STATUSES.has(normalizeStatus(reservation?.status));
 }
 
 const MyReservations = () => {
@@ -144,27 +167,21 @@ const MyReservations = () => {
     if (filterStatus === "All") return safeReservations;
     if (filterStatus === "Pending") {
       return safeReservations.filter((r) =>
-        ["pending", "reserved", "awaiting_payment"].includes(
-          String(r.status || "").trim().toLowerCase()
-        )
+        ["pending", "reserved", "awaiting_payment"].includes(normalizeStatus(r.status))
       );
     }
     if (filterStatus === "Confirmed") {
       return safeReservations.filter((r) =>
-        ["confirmed", "checked_in", "checked-in", "completed"].includes(
-          String(r.status || "").trim().toLowerCase()
-        )
+        ["confirmed", "checked_in", "completed"].includes(normalizeStatus(r.status))
       );
     }
     if (filterStatus === "Cancelled") {
       return safeReservations.filter((r) =>
-        ["cancelled", "canceled", "rejected"].includes(
-          String(r.status || "").trim().toLowerCase()
-        )
+        ["cancelled", "canceled", "rejected"].includes(normalizeStatus(r.status))
       );
     }
     return safeReservations.filter(
-      (r) => String(r.status || "").toLowerCase() === filterStatus.toLowerCase()
+      (r) => normalizeStatus(r.status) === normalizeStatus(filterStatus)
     );
   }, [safeReservations, filterStatus]);
 
@@ -179,7 +196,7 @@ const MyReservations = () => {
   const activePayments = useMemo(() => {
     if (!activeReservation) return [];
     return safePayments.filter(
-      (p) => (p.reservationId ?? p.reservation_id) === activeReservation.id
+      (p) => Number(p.reservationId ?? p.reservation_id) === Number(activeReservation.id)
     );
   }, [safePayments, activeReservation]);
 
@@ -211,8 +228,8 @@ const MyReservations = () => {
   const activeCheckOut = activeReservation ? getCheckOut(activeReservation) : "";
   const activeStayType = activeReservation ? getStayType(activeReservation) : "overnight";
   const activeTotal = activeReservation ? getTotal(activeReservation) : 0;
-  const activePaid = activeReservation ? getPaid(activeReservation) : 0;
-  const activeBalance = activeReservation ? getBalance(activeReservation) : 0;
+  const activePaid = activeReservation ? getPaid(activeReservation, safePayments) : 0;
+  const activeBalance = activeReservation ? getBalance(activeReservation, safePayments) : 0;
   const activeGuests = activeReservation
     ? activeReservation.guestCount ?? activeReservation.guest_count ?? 1
     : 1;
@@ -291,7 +308,7 @@ const MyReservations = () => {
               const stayType = getStayType(res);
               const nights = res.nights ?? calcNights(checkIn, checkOut);
               const total = getTotal(res);
-              const balance = getBalance(res);
+              const balance = getBalance(res, safePayments);
               const images = Array.isArray(acc?.images) ? acc.images : [];
 
               return (
@@ -317,7 +334,7 @@ const MyReservations = () => {
                         </span>
                         <div className="flex items-center gap-1.5">
                           <StatusBadge status={res.status} />
-                          <StatusBadge status={getPaymentStatus(res)} />
+                          <StatusBadge status={getPaymentStatus(res, safePayments)} />
                         </div>
                       </div>
                       <h3 className="mt-1 text-base font-semibold text-[#152423]">{accName}</h3>
@@ -455,11 +472,9 @@ const MyReservations = () => {
 
               <div className="flex flex-col gap-2 pt-2">
                 {activeBalance > 0 &&
-                  ![
-                    "cancelled",
-                    "canceled",
-                    "rejected",
-                  ].includes(String(activeReservation.status || "").toLowerCase()) && (
+                  !["cancelled", "canceled", "rejected"].includes(
+                    normalizeStatus(activeReservation.status)
+                  ) && (
                     <Link
                       to={`/payment/${activeReservation.id}`}
                       className="w-full py-2.5 px-4 text-center text-sm font-medium text-white bg-[#143E3B] rounded-lg hover:bg-[#0E2E2B] transition-colors"
