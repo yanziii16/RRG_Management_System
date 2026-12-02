@@ -16,6 +16,12 @@ import { formatCurrency } from "../../utils/currencyUtils";
 import { addDaysISO, getTodayISO } from "../../utils/dateUtils";
 import { isValidEmail, isValidPhone } from "../../utils/validation";
 
+const DEFAULT_DAY_USE_HOURS = {
+  Morning: "8:00 AM - 1:00 PM",
+  Afternoon: "2:00 PM - 7:00 PM",
+  Night: "8:00 PM - 6:00 AM",
+};
+
 const Booking = () => {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -30,6 +36,7 @@ const Booking = () => {
   const initialCheckOut = searchParams.get("checkOutDate") || addDaysISO(initialCheckIn, 1);
   const initialSession = searchParams.get("session") || "Morning";
   const initialGuests = Number(searchParams.get("guests")) || 2;
+
   const [accommodationId, setAccommodationId] = useState(initialAccId);
   const [stayType, setStayType] = useState(initialStayType);
   const [checkInDate, setCheckInDate] = useState(initialCheckIn);
@@ -45,32 +52,60 @@ const Booking = () => {
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState(null);
 
+  const safeAccommodations = Array.isArray(accommodations) ? accommodations : [];
+  const safeRentals = Array.isArray(rentals) ? rentals : [];
+  const safeSettings = settings && typeof settings === "object" ? settings : {};
+  const dayUseHours =
+    safeSettings.dayUseHours && typeof safeSettings.dayUseHours === "object"
+      ? { ...DEFAULT_DAY_USE_HOURS, ...safeSettings.dayUseHours }
+      : DEFAULT_DAY_USE_HOURS;
+  const serviceFeeRate = Number(
+    safeSettings.serviceFeeRate ?? safeSettings.service_fee_rate ?? 0
+  );
+  const checkInTime = safeSettings.checkInTime ?? safeSettings.check_in_time ?? "";
+  const checkOutTime = safeSettings.checkOutTime ?? safeSettings.check_out_time ?? "";
+
   useEffect(() => {
-    if (!accommodationId && accommodations.length > 0) {
-      const firstAvail = accommodations.find((a) => a.isAvailable) || accommodations[0];
-      setAccommodationId(firstAvail.id);
+    if (!accommodationId && safeAccommodations.length > 0) {
+      const firstAvail =
+        safeAccommodations.find((a) => a.isAvailable ?? a.is_available ?? true) ||
+        safeAccommodations[0];
+      setAccommodationId(String(firstAvail.id));
     }
-  }, [accommodations, accommodationId]);
+  }, [safeAccommodations, accommodationId]);
 
   useEffect(() => {
     if (user) {
-      setGuestName((prev) => prev || user.name);
-      setGuestEmail((prev) => prev || user.email);
-      setGuestPhone((prev) => prev || user.phone);
+      setGuestName((prev) => prev || user.name || "");
+      setGuestEmail((prev) => prev || user.email || "");
+      setGuestPhone((prev) => prev || user.phone || "");
     }
   }, [user]);
 
-  const selectedAcc = accommodations.find((a) => a.id === accommodationId);
+  const selectedAcc = useMemo(() => {
+    if (!accommodationId) return null;
+    const target = String(accommodationId).trim().toLowerCase();
+    return (
+      safeAccommodations.find((a) => {
+        const candidates = [a?.id, a?.slug, a?.code, a?.unit_id, a?.cottage_id]
+          .filter((v) => v !== undefined && v !== null)
+          .map((v) => String(v).trim().toLowerCase());
+        return candidates.includes(target);
+      }) || null
+    );
+  }, [safeAccommodations, accommodationId]);
 
   useEffect(() => {
     if (!selectedAcc) return;
-    if (selectedAcc.bookingMode === "day_use" && stayType !== "day_use") {
+    const bookingMode = selectedAcc.bookingMode ?? selectedAcc.booking_mode;
+    const capacity = Number(selectedAcc.capacity ?? selectedAcc.max_guests ?? 1);
+    if (bookingMode === "day_use" && stayType !== "day_use") {
       setStayType("day_use");
-    } else if (selectedAcc.bookingMode === "overnight" && stayType !== "overnight") {
+    } else if (bookingMode === "overnight" && stayType !== "overnight") {
       setStayType("overnight");
     }
-    if (guestCount > selectedAcc.capacity) {
-      setGuestCount(selectedAcc.capacity);
+    if (guestCount > capacity) {
+      setGuestCount(capacity);
     }
   }, [selectedAcc, stayType, guestCount]);
 
@@ -82,31 +117,43 @@ const Booking = () => {
       checkInDate,
       checkOutDate: stayType === "day_use" ? checkInDate : checkOutDate,
       session: stayType === "day_use" ? session : void 0,
-      guestCount
+      guestCount,
     });
   }, [selectedAcc, stayType, checkInDate, checkOutDate, session, guestCount, check]);
 
   const chosenRentals = useMemo(() => {
-    return rentals.filter((r) => (rentalQty[r.id] || 0) > 0).map((r) => {
-      const qty = rentalQty[r.id];
-      return {
-        rentalId: r.id,
-        name: r.name,
-        quantity: qty,
-        unitPrice: r.price,
-        subtotal: Math.round(r.price * qty * 100) / 100
-      };
-    });
-  }, [rentals, rentalQty]);
+    return safeRentals
+      .filter((r) => (rentalQty[r.id] || 0) > 0)
+      .map((r) => {
+        const qty = rentalQty[r.id];
+        const price = Number(r.price ?? r.unit_price ?? 0);
+        return {
+          rentalId: r.id,
+          name: r.name,
+          quantity: qty,
+          unitPrice: price,
+          subtotal: Math.round(price * qty * 100) / 100,
+        };
+      });
+  }, [safeRentals, rentalQty]);
 
   if (loading) return <Loading />;
   if (!selectedAcc) {
     return (
-      <div className="max-w-4xl mx-auto px-4 py-12 text-center text-sm text-[#5A6D6B]">
-        No accommodations available right now.
+      <div className="max-w-4xl mx-auto px-4 py-12 text-center space-y-3 text-sm text-[#5A6D6B]">
+        <p>Selected accommodation was not found or is unavailable.</p>
+        <Link
+          to="/accommodations"
+          className="inline-block px-4 py-2 text-xs font-medium text-white bg-[#143E3B] rounded-lg"
+        >
+          Browse Accommodations
+        </Link>
       </div>
     );
   }
+
+  const maxCapacity = Number(selectedAcc.capacity ?? selectedAcc.max_guests ?? 1);
+  const accBookingMode = selectedAcc.bookingMode ?? selectedAcc.booking_mode;
 
   const pricing = calculateReservationPricing({
     accommodation: selectedAcc,
@@ -115,7 +162,7 @@ const Booking = () => {
     checkOutDate: stayType === "day_use" ? checkInDate : checkOutDate,
     session,
     rentals: chosenRentals,
-    serviceFeeRate: settings.serviceFeeRate
+    serviceFeeRate,
   });
 
   const updateRental = (id, delta, maxStock) => {
@@ -155,7 +202,7 @@ const Booking = () => {
         checkInDate,
         checkOutDate: resolvedCheckOut,
         session: stayType === "day_use" ? session : void 0,
-        guestCount
+        guestCount,
       });
       if (!latestCheck.available) {
         setFormError(latestCheck.reason || "Selected schedule is no longer available.");
@@ -179,7 +226,7 @@ const Booking = () => {
         rentals: chosenRentals.map((r) => ({
           rentalId: r.rentalId,
           rental_id: r.rentalId,
-          quantity: r.quantity
+          quantity: r.quantity,
         })),
         guestName: guestName.trim(),
         guest_name: guestName.trim(),
@@ -188,7 +235,7 @@ const Booking = () => {
         guestPhone: guestPhone.trim(),
         guest_phone: guestPhone.trim(),
         specialRequests: specialRequests.trim(),
-        special_requests: specialRequests.trim()
+        special_requests: specialRequests.trim(),
       });
       await refreshAll();
       notify(`Reservation ${created.referenceNumber} submitted!`, "success");
@@ -236,7 +283,6 @@ const Booking = () => {
 
       <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-3 gap-8 items-start">
         <div className="lg:col-span-2 space-y-6">
-          {/* Stay Details */}
           <section className="bg-white border border-[#DCE5E3] rounded-xl p-6 space-y-4">
             <h2 className="text-base font-semibold text-[#152423]">Your stay</h2>
 
@@ -249,15 +295,15 @@ const Booking = () => {
                 onChange={(e) => setAccommodationId(e.target.value)}
                 className="w-full min-h-[40px] px-3 py-2 text-sm bg-white border border-[#DCE5E3] rounded-lg"
               >
-                {accommodations.map((acc) => (
+                {safeAccommodations.map((acc) => (
                   <option key={acc.id} value={acc.id}>
-                    {acc.name} — {acc.category} (Up to {acc.capacity} guests)
+                    {acc.name} — {acc.category} (Up to {acc.capacity ?? acc.max_guests ?? 1} guests)
                   </option>
                 ))}
               </select>
             </div>
 
-            {selectedAcc.bookingMode === "both" && (
+            {accBookingMode === "both" && (
               <div>
                 <label className="block text-xs font-medium text-[#2A3B39] mb-1.5">
                   Booking mode
@@ -335,7 +381,7 @@ const Booking = () => {
                       const taken = availabilityResult?.unavailableSessions?.includes(s);
                       return (
                         <option key={s} value={s} disabled={taken}>
-                          {s} ({settings.dayUseHours[s]}) {taken ? "— Booked" : ""}
+                          {s} {dayUseHours[s] ? `(${dayUseHours[s]})` : ""} {taken ? "— Booked" : ""}
                         </option>
                       );
                     })}
@@ -345,12 +391,12 @@ const Booking = () => {
 
               <div>
                 <label className="block text-xs font-medium text-[#2A3B39] mb-1.5">
-                  Number of guests (max {selectedAcc.capacity})
+                  Number of guests (max {maxCapacity})
                 </label>
                 <input
                   type="number"
                   min={1}
-                  max={selectedAcc.capacity}
+                  max={maxCapacity}
                   value={guestCount}
                   onChange={(e) => setGuestCount(Math.max(1, Number(e.target.value) || 1))}
                   className="w-full min-h-[40px] px-3 py-2 text-sm border border-[#DCE5E3] rounded-lg tabular-nums"
@@ -365,7 +411,6 @@ const Booking = () => {
             )}
           </section>
 
-          {/* Optional Rentals */}
           <section className="bg-white border border-[#DCE5E3] rounded-xl p-6 space-y-4">
             <div>
               <h2 className="text-base font-semibold text-[#152423]">Add resort rentals</h2>
@@ -375,9 +420,11 @@ const Booking = () => {
             </div>
 
             <div className="divide-y divide-[#EEF2F1]">
-              {rentals
-                .filter((r) => r.isAvailable && r.availableQuantity > 0)
+              {safeRentals
+                .filter((r) => (r.isAvailable ?? r.is_available ?? true) && (r.availableQuantity ?? r.available_quantity ?? 0) > 0)
                 .map((rental) => {
+                  const availQty = Number(rental.availableQuantity ?? rental.available_quantity ?? 0);
+                  const price = Number(rental.price ?? rental.unit_price ?? 0);
                   const qty = rentalQty[rental.id] || 0;
                   return (
                     <div
@@ -387,14 +434,14 @@ const Booking = () => {
                       <div>
                         <p className="text-sm font-medium text-[#152423]">{rental.name}</p>
                         <p className="text-xs text-[#5A6D6B]">
-                          {formatCurrency(rental.price)} {rental.unitLabel} ·{" "}
-                          {rental.availableQuantity} available
+                          {formatCurrency(price)} {rental.unitLabel ?? rental.unit_label ?? ""} ·{" "}
+                          {availQty} available
                         </p>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         <button
                           type="button"
-                          onClick={() => updateRental(rental.id, -1, rental.availableQuantity)}
+                          onClick={() => updateRental(rental.id, -1, availQty)}
                           disabled={qty === 0}
                           aria-label={`Decrease ${rental.name}`}
                           className="w-8 h-8 rounded-lg border border-[#DCE5E3] flex items-center justify-center text-[#152423] hover:bg-[#F5F8F7] disabled:opacity-40 cursor-pointer"
@@ -406,8 +453,8 @@ const Booking = () => {
                         </span>
                         <button
                           type="button"
-                          onClick={() => updateRental(rental.id, 1, rental.availableQuantity)}
-                          disabled={qty >= rental.availableQuantity}
+                          onClick={() => updateRental(rental.id, 1, availQty)}
+                          disabled={qty >= availQty}
                           aria-label={`Increase ${rental.name}`}
                           className="w-8 h-8 rounded-lg border border-[#DCE5E3] flex items-center justify-center text-[#152423] hover:bg-[#F5F8F7] disabled:opacity-40 cursor-pointer"
                         >
@@ -420,7 +467,6 @@ const Booking = () => {
             </div>
           </section>
 
-          {/* Guest Information */}
           <section className="bg-white border border-[#DCE5E3] rounded-xl p-6 space-y-4">
             <h2 className="text-base font-semibold text-[#152423]">Guest information</h2>
 
@@ -494,7 +540,6 @@ const Booking = () => {
           </section>
         </div>
 
-        {/* Right Sticky Summary */}
         <div className="lg:sticky lg:top-24">
           <BookingSummary
             accommodation={selectedAcc}
@@ -509,9 +554,9 @@ const Booking = () => {
             rentalsAmount={pricing.rentalsAmount}
             serviceFee={pricing.serviceFee}
             totalAmount={pricing.totalAmount}
-            checkInTime={settings.checkInTime}
-            checkOutTime={settings.checkOutTime}
-            dayUseHours={settings.dayUseHours}
+            checkInTime={checkInTime}
+            checkOutTime={checkOutTime}
+            dayUseHours={dayUseHours}
           />
         </div>
       </form>
