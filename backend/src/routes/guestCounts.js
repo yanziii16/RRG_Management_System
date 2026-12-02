@@ -19,7 +19,12 @@ const createSchema = z
     category: category.optional(),
     entries: z.array(entrySchema).min(1).max(10).optional(),
   })
-  .refine((d) => d.entries || d.guests !== undefined, { message: 'required', path: ['guests'] });
+  .refine(
+    (d) =>
+      (Array.isArray(d.entries) && d.entries.length > 0) ||
+      (d.guests !== undefined && d.guests !== null),
+    { message: 'required', path: ['guests'] }
+  );
 
 const listSchema = z.object({
   date: date.optional(),
@@ -110,7 +115,10 @@ router.post(
     const day = req.body.count_date || today;
     if (day > today) throw badRequest('The date cannot be in the future');
     const slot = req.body.session;
-    const entries = req.body.entries || [{ guests: req.body.guests, category: req.body.category }];
+    const entries =
+      Array.isArray(req.body.entries) && req.body.entries.length > 0
+        ? req.body.entries
+        : [{ guests: req.body.guests, category: req.body.category }];
 
     let missingRate = false;
     const saved = await withTransaction(async (client) => {
