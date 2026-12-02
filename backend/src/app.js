@@ -1096,6 +1096,126 @@ app.delete('/api/rentals/:id', admin, async (req, res, next) => {
   }
 });
 
+async function handleAvailabilityCheck(req, res, next) {
+  try {
+    const input = req.method === 'GET' ? req.query : req.body || {};
+
+    const rawAccId =
+      input.accommodation_id ??
+      input.accommodationId ??
+      input.room_id ??
+      input.roomId ??
+      input.cottage_id ??
+      input.cottageId ??
+      input.id ??
+      '';
+    const rawType = String(
+      input.type ?? input.stayType ?? input.stay_type ?? ''
+    )
+      .trim()
+      .toLowerCase();
+
+    let kind = null;
+    let numericId = null;
+
+    const strId = String(rawAccId).trim();
+    if (/^room[-_]?(\d+)$/i.test(strId)) {
+      kind = 'room';
+      numericId = Number(strId.match(/^room[-_]?(\d+)$/i)[1]);
+    } else if (/^cottage[-_]?(\d+)$/i.test(strId)) {
+      kind = 'cottage';
+      numericId = Number(strId.match(/^cottage[-_]?(\d+)$/i)[1]);
+    } else if (/^\d+$/.test(strId)) {
+      numericId = Number(strId);
+      if (
+        rawType.includes('cottage') ||
+        input.cottage_id !== undefined ||
+        input.cottageId !== undefined
+      ) {
+        kind = 'cottage';
+      } else {
+        kind = 'room';
+      }
+    }
+
+    const checkIn = input.check_in ?? input.checkIn ?? input.date ?? null;
+    const checkOut = input.check_out ?? input.checkOut ?? null;
+    const session = input.session
+      ? String(input.session).trim().toLowerCase()
+      : null;
+
+    if (!numericId || !checkIn) {
+      return res.json({ available: true, isAvailable: true });
+    }
+
+    let conflictCount = 0;
+
+    if (kind === 'room' && db && typeof db.query === 'function') {
+      const endDate = checkOut || checkIn;
+      const { rows } = await db.query(
+        `SELECT COUNT(*)::int AS count
+         FROM reservations
+         WHERE room_id = $1
+           AND COALESCE(LOWER(status), '') NOT IN ('cancelled', 'canceled', 'rejected')
+           AND check_in < $3
+           AND COALESCE(check_out, check_in) > $2`,
+        [numericId, checkIn, endDate]
+      );
+      conflictCount = rows[0]?.count ?? 0;
+    } else if (kind === 'cottage' && db && typeof db.query === 'function') {
+      if (checkOut && checkOut > checkIn) {
+        const { rows } = await db.query(
+          `SELECT COUNT(*)::int AS count
+           FROM reservations
+           WHERE cottage_id = $1
+             AND COALESCE(LOWER(status), '') NOT IN ('cancelled', 'canceled', 'rejected')
+             AND COALESCE(check_in, date) < $3
+             AND COALESCE(check_out, check_in, date) > $2`,
+          [numericId, checkIn, checkOut]
+        );
+        conflictCount = rows[0]?.count ?? 0;
+      } else if (session) {
+        const { rows } = await db.query(
+          `SELECT COUNT(*)::int AS count
+           FROM reservations
+           WHERE cottage_id = $1
+             AND COALESCE(LOWER(status), '') NOT IN ('cancelled', 'canceled', 'rejected')
+             AND COALESCE(date::text, check_in::text) = $2::text
+             AND LOWER(COALESCE(session, '')) = $3`,
+          [numericId, checkIn, session]
+        );
+        conflictCount = rows[0]?.count ?? 0;
+      } else {
+        const { rows } = await db.query(
+          `SELECT COUNT(*)::int AS count
+           FROM reservations
+           WHERE cottage_id = $1
+             AND COALESCE(LOWER(status), '') NOT IN ('cancelled', 'canceled', 'rejected')
+             AND COALESCE(date::text, check_in::text) = $2::text`,
+          [numericId, checkIn]
+        );
+        conflictCount = rows[0]?.count ?? 0;
+      }
+    }
+
+    const available = conflictCount === 0;
+    return res.json({
+      available,
+      isAvailable: available,
+      conflicts: conflictCount,
+    });
+  } catch (err) {
+    if (err.code === '42703' || err.code === '42P01') {
+      return res.json({ available: true, isAvailable: true });
+    }
+    return next(err);
+  }
+}
+
+app.post('/api/availability/check', handleAvailabilityCheck);
+app.get('/api/availability/check', handleAvailabilityCheck);
+app.post('/api/reservations/check', handleAvailabilityCheck);
+
 app.use('/api/auth', require('./routes/auth'));
 
 app.use('/api/upload', admin, uploadRoutes);
