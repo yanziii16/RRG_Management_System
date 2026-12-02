@@ -19,7 +19,8 @@ function formatPayment(row, reservation = null) {
 
   return {
     id: row.id,
-    receiptNumber: row.receipt_number || row.receiptNumber || `RCP-${String(row.id).padStart(4, '0')}`,
+    receiptNumber:
+      row.receipt_number || row.receiptNumber || `RCP-${String(row.id).padStart(4, '0')}`,
     reservationId: resId,
     reservationRef: resRef,
     guestName,
@@ -36,12 +37,7 @@ function formatPayment(row, reservation = null) {
 
 router.get('/', async (req, res, next) => {
   try {
-    const result = await db.query(
-      `SELECT p.*, r.reference_number AS reservation_ref, r.guest_name AS guest_name
-       FROM payments p
-       LEFT JOIN reservations r ON r.id = p.reservation_id
-       ORDER BY p.id DESC`
-    );
+    const result = await db.query('SELECT * FROM payments ORDER BY id DESC');
     return res.json((result.rows || []).map((row) => formatPayment(row)));
   } catch (err) {
     if (err.code === '42P01') {
