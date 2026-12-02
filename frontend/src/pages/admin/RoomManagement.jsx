@@ -17,6 +17,18 @@ import { useReservations } from "../../hooks/useReservations";
 import { accommodationService } from "../../services/accommodationService";
 import { extractErrorMessage } from "../../services/api";
 import { formatCurrency } from "../../utils/currencyUtils";
+
+const getRoomName = (room) => room?.name || room?.room_number || room?.room_name || "";
+const getRoomRate = (room) => Number(room?.ratePerNight ?? room?.rate ?? room?.rate_per_night ?? 0) || 0;
+const getRoomImages = (room) => (Array.isArray(room?.images) ? room.images : []);
+const getRoomAmenities = (room) => (Array.isArray(room?.amenities) ? room.amenities : []);
+const getRoomAvailable = (room) =>
+  room?.isAvailable !== undefined ? Boolean(room.isAvailable) : room?.active !== undefined ? Boolean(room.active) : true;
+const getRoomStatus = (room) => {
+  if (!room?.status) return getRoomAvailable(room) ? "Available" : "Unavailable";
+  return String(room.status).charAt(0).toUpperCase() + String(room.status).slice(1);
+};
+
 const RoomManagement = () => {
   const { accommodations, loading, refreshPublicData } = useReservations();
   const { notify } = useNotification();
@@ -34,9 +46,21 @@ const RoomManagement = () => {
   const [images, setImages] = useState([]);
   const [status, setStatus] = useState("Available");
   const [isAvailable, setIsAvailable] = useState(true);
+
   const rooms = useMemo(() => {
-    return accommodations.filter((a) => a.category === "Room").filter((a) => !search.trim() || a.name.toLowerCase().includes(search.toLowerCase()));
+    return (accommodations || [])
+      .filter(
+        (a) =>
+          String(a?.category ?? "").toLowerCase() === "room" ||
+          String(a?.type ?? "").toLowerCase() === "room"
+      )
+      .filter(
+        (a) =>
+          !search.trim() ||
+          getRoomName(a).toLowerCase().includes(search.toLowerCase())
+      );
   }, [accommodations, search]);
+
   const openAdd = () => {
     setEditing(null);
     setName("");
@@ -50,19 +74,21 @@ const RoomManagement = () => {
     setIsAvailable(true);
     setModalOpen(true);
   };
+
   const openEdit = (room) => {
     setEditing(room);
-    setName(room.name);
-    setDescription(room.description);
-    setCapacity(String(room.capacity));
-    setBeds(room.beds || "");
-    setRatePerNight(String(room.ratePerNight));
-    setAmenitiesText(room.amenities.join(", "));
-    setImages(room.images);
-    setStatus(room.status);
-    setIsAvailable(room.isAvailable);
+    setName(getRoomName(room));
+    setDescription(room?.description || "");
+    setCapacity(String(room?.capacity ?? 4));
+    setBeds(room?.beds || "");
+    setRatePerNight(String(getRoomRate(room)));
+    setAmenitiesText(getRoomAmenities(room).join(", "));
+    setImages(getRoomImages(room));
+    setStatus(getRoomStatus(room));
+    setIsAvailable(getRoomAvailable(room));
     setModalOpen(true);
   };
+
   const handleSave = async (e) => {
     e.preventDefault();
     if (!name.trim()) {
@@ -101,6 +127,7 @@ const RoomManagement = () => {
       setSaving(false);
     }
   };
+
   const handleDelete = async () => {
     if (!deleteTarget) return;
     try {
@@ -112,150 +139,163 @@ const RoomManagement = () => {
       notify(extractErrorMessage(err, "Could not delete room."), "error");
     }
   };
+
   const columns = [
     {
       key: "photo",
       header: "Room",
-      render: (r) => <div className="flex items-center gap-3">
-          <div className="w-14 h-10 rounded overflow-hidden bg-[#EDF3F1] shrink-0">
-            <SafeImage src={r.images[0]} fallbackTitle={r.name} className="w-full h-full object-cover" />
+      render: (r) => {
+        const roomName = getRoomName(r);
+        const roomImages = getRoomImages(r);
+        return (
+          <div className="flex items-center gap-3">
+            <div className="w-14 h-10 rounded overflow-hidden bg-[#EDF3F1] shrink-0">
+              <SafeImage src={roomImages[0]} fallbackTitle={roomName} className="w-full h-full object-cover" />
+            </div>
+            <div>
+              <p className="text-xs font-semibold text-[#152423]">{roomName}</p>
+              <p className="text-[11px] text-[#5A6D6B]">{r?.beds || "Standard bedding"}</p>
+            </div>
           </div>
-          <div>
-            <p className="text-xs font-semibold text-[#152423]">{r.name}</p>
-            <p className="text-[11px] text-[#5A6D6B]">{r.beds || "Standard bedding"}</p>
-          </div>
-        </div>
+        );
+      }
     },
     {
       key: "capacity",
       header: "Capacity",
       align: "center",
-      render: (r) => <span className="text-xs">{r.capacity} guests</span>
+      render: (r) => <span className="text-xs">{r?.capacity ?? 0} guests</span>
     },
     {
       key: "rate",
       header: "Nightly Rate",
       align: "right",
-      render: (r) => <span className="text-xs font-semibold">{formatCurrency(r.ratePerNight, true)}</span>
+      render: (r) => <span className="text-xs font-semibold">{formatCurrency(getRoomRate(r), true)}</span>
     },
     {
       key: "status",
       header: "Status",
-      render: (r) => <StatusBadge status={r.isAvailable ? r.status : "Unavailable"} />
+      render: (r) => <StatusBadge status={getRoomAvailable(r) ? getRoomStatus(r) : "Unavailable"} />
     },
     {
       key: "actions",
       header: "Actions",
       align: "right",
-      render: (r) => <div className="inline-flex gap-1.5">
+      render: (r) => (
+        <div className="inline-flex gap-1.5">
           <button
-        type="button"
-        onClick={() => openEdit(r)}
-        className="p-1.5 rounded-lg border border-[#DCE5E3] hover:bg-[#F5F8F7] cursor-pointer"
-      >
+            type="button"
+            onClick={() => openEdit(r)}
+            className="p-1.5 rounded-lg border border-[#DCE5E3] hover:bg-[#F5F8F7] cursor-pointer"
+          >
             <Pencil className="w-3.5 h-3.5" />
           </button>
           <button
-        type="button"
-        onClick={() => setDeleteTarget(r)}
-        className="p-1.5 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 cursor-pointer"
-      >
+            type="button"
+            onClick={() => setDeleteTarget(r)}
+            className="p-1.5 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 cursor-pointer"
+          >
             <Trash2 className="w-3.5 h-3.5" />
           </button>
         </div>
+      )
     }
   ];
-  return <div className="space-y-6">
+
+  return (
+    <div className="space-y-6">
       <AdminPageHeader
-    title="Room Management"
-    subtitle="Add, edit, or remove overnight resort rooms, upload multiple photos, and configure rates."
-    action={<Button onClick={openAdd}>
+        title="Room Management"
+        subtitle="Add, edit, or remove overnight resort rooms, upload multiple photos, and configure rates."
+        action={
+          <Button onClick={openAdd}>
             <Plus className="w-4 h-4" />
             <span>Add Room</span>
-          </Button>}
-  />
+          </Button>
+        }
+      />
 
       <SearchBar
-    value={search}
-    onChange={setSearch}
-    placeholder="Search rooms..."
-    className="max-w-md"
-  />
+        value={search}
+        onChange={setSearch}
+        placeholder="Search rooms..."
+        className="max-w-md"
+      />
 
-      {loading ? <Loading /> : <DataTable columns={columns} data={rooms} rowKey={(r) => r.id} />}
+      {loading ? <Loading /> : <DataTable columns={columns} data={rooms} rowKey={(r, idx) => r?.id ?? idx} />}
 
       <Modal
-    open={modalOpen}
-    onClose={() => setModalOpen(false)}
-    title={editing ? `Edit Room — ${editing.name}` : "Add New Room"}
-    maxWidth="lg"
-  >
+        open={modalOpen}
+        onClose={() => setModalOpen(false)}
+        title={editing ? `Edit Room — ${getRoomName(editing)}` : "Add New Room"}
+        maxWidth="lg"
+      >
         <form onSubmit={handleSave} className="space-y-4">
           <Input label="Room name" required value={name} onChange={(e) => setName(e.target.value)} />
           <div>
             <label className="block text-xs font-medium text-[#2A3B39] mb-1.5">Description</label>
             <textarea
-    rows={3}
-    required
-    value={description}
-    onChange={(e) => setDescription(e.target.value)}
-    className="w-full px-3 py-2 text-sm border border-[#DCE5E3] rounded-lg"
-  />
+              rows={3}
+              required
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              className="w-full px-3 py-2 text-sm border border-[#DCE5E3] rounded-lg"
+            />
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <Input
-    label="Capacity (guests)"
-    type="number"
-    min={1}
-    required
-    value={capacity}
-    onChange={(e) => setCapacity(e.target.value)}
-  />
+              label="Capacity (guests)"
+              type="number"
+              min={1}
+              required
+              value={capacity}
+              onChange={(e) => setCapacity(e.target.value)}
+            />
             <Input label="Beds" value={beds} onChange={(e) => setBeds(e.target.value)} />
             <Input
-    label="Nightly rate (PHP)"
-    type="number"
-    min={0}
-    required
-    value={ratePerNight}
-    onChange={(e) => setRatePerNight(e.target.value)}
-  />
+              label="Nightly rate (PHP)"
+              type="number"
+              min={0}
+              required
+              value={ratePerNight}
+              onChange={(e) => setRatePerNight(e.target.value)}
+            />
           </div>
           <Input
-    label="Amenities (comma separated)"
-    value={amenitiesText}
-    onChange={(e) => setAmenitiesText(e.target.value)}
-  />
+            label="Amenities (comma separated)"
+            value={amenitiesText}
+            onChange={(e) => setAmenitiesText(e.target.value)}
+          />
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Select
-    label="Operational status"
-    value={status}
-    onChange={(e) => setStatus(e.target.value)}
-    options={[
-      { value: "Available", label: "Available" },
-      { value: "Occupied", label: "Occupied" },
-      { value: "Maintenance", label: "Maintenance" }
-    ]}
-  />
+              label="Operational status"
+              value={status}
+              onChange={(e) => setStatus(e.target.value)}
+              options={[
+                { value: "Available", label: "Available" },
+                { value: "Occupied", label: "Occupied" },
+                { value: "Maintenance", label: "Maintenance" }
+              ]}
+            />
             <div className="flex items-end pb-2">
               <label className="flex items-center gap-2 text-xs font-medium text-[#152423] cursor-pointer">
                 <input
-    type="checkbox"
-    checked={isAvailable}
-    onChange={(e) => setIsAvailable(e.target.checked)}
-  />
+                  type="checkbox"
+                  checked={isAvailable}
+                  onChange={(e) => setIsAvailable(e.target.checked)}
+                />
                 <span>Open for guest reservations</span>
               </label>
             </div>
           </div>
 
           <ImageUpload
-    label="Room photos (multiple allowed)"
-    images={images}
-    onChange={setImages}
-    multiple
-    folder="rooms"
-  />
+            label="Room photos (multiple allowed)"
+            images={images}
+            onChange={setImages}
+            multiple
+            folder="rooms"
+          />
 
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="outline" onClick={() => setModalOpen(false)}>
@@ -269,15 +309,15 @@ const RoomManagement = () => {
       </Modal>
 
       <ConfirmDialog
-    open={Boolean(deleteTarget)}
-    onClose={() => setDeleteTarget(null)}
-    onConfirm={handleDelete}
-    title="Delete room?"
-    message={`Are you sure you want to remove ${deleteTarget?.name}?`}
-    confirmLabel="Delete Room"
-  />
-    </div>;
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={handleDelete}
+        title="Delete room?"
+        message={`Are you sure you want to remove ${getRoomName(deleteTarget)}?`}
+        confirmLabel="Delete Room"
+      />
+    </div>
+  );
 };
-export {
-  RoomManagement
-};
+
+export { RoomManagement };
