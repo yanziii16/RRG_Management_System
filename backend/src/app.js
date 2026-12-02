@@ -714,12 +714,39 @@ async function handleUpdateFacility(req, res, next) {
 app.put('/api/facilities/:id', admin, handleUpdateFacility);
 app.patch('/api/facilities/:id', admin, handleUpdateFacility);
 
+app.delete('/api/facilities/:id', admin, async (req, res, next) => {
+  try {
+    if (!db || typeof db.query !== 'function') {
+      return res.status(500).json({ error: 'Database connection unavailable' });
+    }
+
+    const facilityId = Number(String(req.params.id || '').replace(/^facility-/, ''));
+    if (!Number.isInteger(facilityId) || facilityId <= 0) {
+      return res.status(400).json({ error: 'Invalid facility id' });
+    }
+
+    const deleted = await db.query(
+      'DELETE FROM facilities WHERE id = $1 RETURNING *',
+      [facilityId]
+    );
+    if (!deleted.rowCount) {
+      return res.status(404).json({ error: 'Facility not found' });
+    }
+
+    return res.json({ deleted: true, id: req.params.id });
+  } catch (err) {
+    return next(err);
+  }
+});
+
 function formatGalleryRow(row) {
   return {
     ...row,
     id: row?.id ? `gallery-${row.id}` : undefined,
   };
 }
+
+
 
 app.get('/api/gallery', async (req, res, next) => {
   try {
