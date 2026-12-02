@@ -370,6 +370,57 @@ function normalizeReservationBody(req, res, next) {
   next();
 }
 
+async function handleStatusTransition(req, res, explicitAction) {
+  const existing = await service.getReservation(req.params.id);
+  if (!existing) throw notFound('Reservation not found');
+
+  const rawTarget = String(
+    explicitAction ?? req.body?.action ?? req.body?.status ?? ''
+  )
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+
+  if (!rawTarget) {
+    throw badRequest('Action or status is required');
+  }
+
+  const isCancel =
+    rawTarget === 'cancel' || rawTarget === 'cancelled' || rawTarget === 'canceled';
+
+  if (isCancel) {
+    if (!(await canAccessReservation(existing, req.user))) {
+      throw forbidden('You do not have access to cancel this reservation');
+    }
+
+    const currentStatus = String(existing.status || '').toLowerCase();
+    if (currentStatus === 'cancelled' || currentStatus === 'canceled') {
+      return res.json(existing);
+    }
+    if (
+      !isStaffOrAdmin(req.user) &&
+      (currentStatus === 'checked_in' || currentStatus === 'checked_out')
+    ) {
+      throw badRequest('Cannot cancel a reservation that has already checked in or checked out.');
+    }
+
+    return res.json(await service.changeStatus(req.params.id, 'cancel'));
+  }
+
+  if (!isStaffOrAdmin(req.user)) {
+    throw forbidden('Only staff or admin can perform this action');
+  }
+
+  const actionMap = {
+    checkin: 'checkin',
+    checked_in: 'checkin',
+    checkout: 'checkout',
+    checked_out: 'checkout',
+  };
+
+  return res.json(await service.changeStatus(req.params.id, actionMap[rawTarget] || rawTarget));
+}
+
 router.get(
   '/',
   normalizeReservationQuery,
@@ -464,37 +515,26 @@ router.get(
 router.patch(
   '/:id/cancel',
   validate(idParam, 'params'),
-  asyncHandler(async (req, res) => {
-    const existing = await service.getReservation(req.params.id);
-    if (!existing) throw notFound('Reservation not found');
-    if (!(await canAccessReservation(existing, req.user))) {
-      throw forbidden('You do not have access to cancel this reservation');
-    }
+  asyncHandler(async (req, res) => handleStatusTransition(req, res, 'cancel'))
+);
 
-    const currentStatus = String(existing.status || '').toLowerCase();
-    if (currentStatus === 'cancelled' || currentStatus === 'canceled') {
-      return res.json(existing);
-    }
-    if (!isStaffOrAdmin(req.user) && (currentStatus === 'checked_in' || currentStatus === 'checked_out')) {
-      throw badRequest('Cannot cancel a reservation that has already checked in or checked out.');
-    }
+router.patch(
+  '/:id/status',
+  validate(idParam, 'params'),
+  asyncHandler(async (req, res) => handleStatusTransition(req, res, null))
+);
 
-    return res.json(await service.changeStatus(req.params.id, 'cancel'));
-  })
+router.patch(
+  '/:id',
+  validate(idParam, 'params'),
+  asyncHandler(async (req, res) => handleStatusTransition(req, res, null))
 );
 
 for (const action of ['checkin', 'checkout']) {
   router.patch(
     `/:id/${action}`,
     validate(idParam, 'params'),
-    asyncHandler(async (req, res) => {
-      if (!isStaffOrAdmin(req.user)) {
-        throw forbidden('Only staff or admin can perform this action');
-      }
-      const existing = await service.getReservation(req.params.id);
-      if (!existing) throw notFound('Reservation not found');
-      return res.json(await service.changeStatus(req.params.id, action));
-    })
+    asyncHandler(async (req, res) => handleStatusTransition(req, res, action))
   );
 }
 
