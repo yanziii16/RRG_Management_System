@@ -20,7 +20,7 @@ import { formatDateTimeDisplay } from "../../utils/dateUtils";
 
 const getResRef = (r) =>
   r?.referenceNumber || r?.reference_number || `RES-${String(r?.id ?? "").padStart(4, "0")}`;
-const getResGuest = (r) => r?.guestName || r?.guest_name || "Guest";
+const getResGuest = (r) => r?.guestName || r?.guest_name || r?.guest_full_name || "Guest";
 const getResBalance = (r) => Number(r?.balance ?? 0);
 const getReceipt = (p) =>
   p?.receiptNumber || p?.receipt_number || `RCP-${String(p?.id ?? "").padStart(4, "0")}`;
@@ -31,9 +31,35 @@ const getPayRef = (p) =>
     ? `RES-${String(p?.reservationId || p?.reservation_id).padStart(4, "0")}`
     : "");
 const getPayType = (p) => p?.paymentType || p?.payment_type || "Payment";
-const getRefCode = (p) => p?.referenceCode || p?.reference_code || "";
-const getCreatedAt = (p) => p?.createdAt || p?.created_at || "";
-const getProofUrl = (p) => p?.proofImageUrl || p?.proof_image_url || "";
+const getRefCode = (p) =>
+  p?.referenceCode ||
+  p?.reference_code ||
+  p?.refCode ||
+  p?.ref_code ||
+  p?.referenceNumber ||
+  p?.reference_number ||
+  p?.refNumber ||
+  p?.ref_number ||
+  "";
+const getCreatedAt = (p) => p?.createdAt || p?.created_at || p?.submittedAt || p?.submitted_at || "";
+const getProofUrl = (p) =>
+  p?.proofImageUrl ||
+  p?.proof_image_url ||
+  p?.proofUrl ||
+  p?.proof_url ||
+  p?.proofImage ||
+  p?.proof_image ||
+  p?.receiptImageUrl ||
+  p?.receipt_image_url ||
+  p?.receiptUrl ||
+  p?.receipt_url ||
+  p?.receiptImage ||
+  p?.receipt_image ||
+  p?.imageUrl ||
+  p?.image_url ||
+  (typeof p?.proof === "string" ? p.proof : p?.proof?.url || "") ||
+  (typeof p?.receipt === "string" ? p.receipt : p?.receipt?.url || "") ||
+  "";
 
 const PaymentManagement = () => {
   const { payments, reservations, loading, refreshAll } = useReservations();
@@ -75,7 +101,8 @@ const PaymentManagement = () => {
         return (
           String(getReceipt(p)).toLowerCase().includes(q) ||
           String(getPayRef(p)).toLowerCase().includes(q) ||
-          String(getResGuest(p)).toLowerCase().includes(q)
+          String(getResGuest(p)).toLowerCase().includes(q) ||
+          String(getRefCode(p)).toLowerCase().includes(q)
         );
       }
       return true;
