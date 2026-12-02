@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { Button } from "../../components/common/Button";
 import { ConfirmDialog } from "../../components/common/ConfirmDialog";
@@ -100,6 +100,41 @@ const MyReservations = () => {
   const [selectedId, setSelectedId] = useState(null);
   const [cancelTarget, setCancelTarget] = useState(null);
   const [cancelling, setCancelling] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+
+    const syncStatus = async () => {
+      if (!active || typeof refreshAll !== "function") return;
+      await refreshAll();
+    };
+
+    const onFocus = () => {
+      syncStatus();
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        syncStatus();
+      }
+    };
+
+    const pollId = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        syncStatus();
+      }
+    }, 7000);
+
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    return () => {
+      active = false;
+      window.clearInterval(pollId);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [refreshAll]);
 
   const safeReservations = Array.isArray(reservations) ? reservations : [];
   const safePayments = Array.isArray(payments) ? payments : [];
