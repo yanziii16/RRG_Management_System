@@ -28,21 +28,76 @@ const listSchema = z.object({
   guest_id: id.optional(),
 });
 
-// GET /api/reservations?date=&status=&type=&guest_id=
+function toPositiveInt(value) {
+  if (typeof value === 'number') return value;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value);
+    if (Number.isInteger(parsed) && parsed > 0) return parsed;
+  }
+  return value;
+}
+
+function normalizeReservationBody(req, res, next) {
+  const body = { ...req.body };
+
+  if (body.guest_id === undefined && body.guestId !== undefined) body.guest_id = body.guestId;
+  if (body.cottage_id === undefined && body.cottageId !== undefined) body.cottage_id = body.cottageId;
+  if (body.room_id === undefined && body.roomId !== undefined) body.room_id = body.roomId;
+  if (body.check_in === undefined && body.checkIn !== undefined) body.check_in = body.checkIn;
+  if (body.check_out === undefined && body.checkOut !== undefined) body.check_out = body.checkOut;
+
+  const rawType = body.type ?? body.stayType ?? body.stay_type ?? body.reservationType ?? body.reservation_type;
+  if (typeof rawType === 'string') {
+    const normalized = rawType.trim().toLowerCase().replace(/[\s-]+/g, '_');
+    if (normalized === 'overnight') {
+      body.type = body.cottage_id ? 'overnight_cottage' : 'room';
+    } else if (normalized === 'day' || normalized === 'day_use' || normalized === 'daytour' || normalized === 'day_tour') {
+      body.type = 'day_cottage';
+    } else {
+      body.type = normalized;
+    }
+  }
+
+  const accId = body.accommodation_id ?? body.accommodationId;
+  if (accId !== undefined) {
+    if ((body.type === 'day_cottage' || body.type === 'overnight_cottage') && body.cottage_id === undefined) {
+      body.cottage_id = accId;
+    } else if (body.room_id === undefined) {
+      body.room_id = accId;
+    }
+  }
+
+  if (body.type === 'day_cottage' && !body.date && body.check_in) {
+    body.date = body.check_in;
+  }
+
+  if (typeof body.session === 'string') {
+    body.session = body.session.trim().toLowerCase();
+  }
+
+  for (const key of ['guest_id', 'cottage_id', 'room_id']) {
+    if (body[key] !== undefined) {
+      body[key] = toPositiveInt(body[key]);
+    }
+  }
+
+  req.body = body;
+  next();
+}
+
 router.get(
   '/',
   validate(listSchema, 'query'),
   asyncHandler(async (req, res) => res.json(await service.listReservations(req.query)))
 );
 
-// POST /api/reservations  (FR-09, FR-10, FR-22, FR-27, FR-28, FR-29, FR-30)
 router.post(
   '/',
+  normalizeReservationBody,
   validate(createSchema),
   asyncHandler(async (req, res) => res.status(201).json(await service.createReservation(req.body, req.user.id)))
 );
 
-// GET /api/reservations/:id  (details with rentals and payments)
 router.get(
   '/:id',
   validate(idParam, 'params'),
@@ -55,7 +110,6 @@ router.get(
   })
 );
 
-// GET /api/reservations/:id/balance  (FR-16)
 router.get(
   '/:id/balance',
   validate(idParam, 'params'),
@@ -66,7 +120,6 @@ router.get(
   })
 );
 
-// PATCH /api/reservations/:id/cancel | checkin | checkout  (FR-11, FR-12, FR-31)
 for (const action of ['cancel', 'checkin', 'checkout']) {
   router.patch(
     `/:id/${action}`,
