@@ -18,9 +18,29 @@ import { paymentService } from "../../services/paymentService";
 import { formatPesoExact } from "../../utils/currencyUtils";
 import { formatDateTimeDisplay } from "../../utils/dateUtils";
 
+const getResRef = (r) =>
+  r?.referenceNumber || r?.reference_number || `RES-${String(r?.id ?? "").padStart(4, "0")}`;
+const getResGuest = (r) => r?.guestName || r?.guest_name || "Guest";
+const getResBalance = (r) => Number(r?.balance ?? 0);
+const getReceipt = (p) =>
+  p?.receiptNumber || p?.receipt_number || `RCP-${String(p?.id ?? "").padStart(4, "0")}`;
+const getPayRef = (p) =>
+  p?.reservationRef ||
+  p?.reservation_ref ||
+  (p?.reservationId || p?.reservation_id
+    ? `RES-${String(p?.reservationId || p?.reservation_id).padStart(4, "0")}`
+    : "");
+const getPayType = (p) => p?.paymentType || p?.payment_type || "Payment";
+const getRefCode = (p) => p?.referenceCode || p?.reference_code || "";
+const getCreatedAt = (p) => p?.createdAt || p?.created_at || "";
+const getProofUrl = (p) => p?.proofImageUrl || p?.proof_image_url || "";
+
 const PaymentManagement = () => {
   const { payments, reservations, loading, refreshAll } = useReservations();
   const { notify } = useNotification();
+
+  const safePayments = Array.isArray(payments) ? payments : [];
+  const safeReservations = Array.isArray(reservations) ? reservations : [];
 
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("All");
@@ -31,10 +51,12 @@ const PaymentManagement = () => {
 
   const reservationsWithBalance = useMemo(
     () =>
-      reservations.filter(
-        (r) => Number(r.balance) > 0 && !["Cancelled", "Rejected"].includes(r.status)
+      safeReservations.filter(
+        (r) =>
+          getResBalance(r) > 0 &&
+          !["Cancelled", "Rejected", "cancelled", "rejected"].includes(r?.status)
       ),
-    [reservations]
+    [safeReservations]
   );
 
   const [targetResId, setTargetResId] = useState("");
@@ -46,34 +68,36 @@ const PaymentManagement = () => {
   const [recording, setRecording] = useState(false);
 
   const filtered = useMemo(() => {
-    return payments.filter((p) => {
-      if (statusFilter !== "All" && p.status !== statusFilter) return false;
+    return safePayments.filter((p) => {
+      if (statusFilter !== "All" && p?.status !== statusFilter) return false;
       if (search.trim()) {
         const q = search.toLowerCase();
         return (
-          String(p.receiptNumber || "").toLowerCase().includes(q) ||
-          String(p.reservationRef || "").toLowerCase().includes(q) ||
-          String(p.guestName || "").toLowerCase().includes(q)
+          String(getReceipt(p)).toLowerCase().includes(q) ||
+          String(getPayRef(p)).toLowerCase().includes(q) ||
+          String(getResGuest(p)).toLowerCase().includes(q)
         );
       }
       return true;
     });
-  }, [payments, statusFilter, search]);
+  }, [safePayments, statusFilter, search]);
 
   const totals = useMemo(() => {
-    const approvedTotal = payments
-      .filter((p) => p.status === "Approved")
-      .reduce((s, p) => s + Number(p.amount || 0), 0);
-    const pendingCount = payments.filter((p) => p.status === "Pending Verification").length;
-    const pendingAmount = payments
-      .filter((p) => p.status === "Pending Verification")
-      .reduce((s, p) => s + Number(p.amount || 0), 0);
-    const totalOutstanding = reservations
-      .filter((r) => !["Cancelled", "Rejected"].includes(r.status))
-      .reduce((s, r) => s + Number(r.balance || 0), 0);
+    const approvedTotal = safePayments
+      .filter((p) => String(p?.status || "").toLowerCase() === "approved")
+      .reduce((s, p) => s + Number(p?.amount || 0), 0);
+    const pendingCount = safePayments.filter(
+      (p) => String(p?.status || "").toLowerCase() === "pending verification"
+    ).length;
+    const pendingAmount = safePayments
+      .filter((p) => String(p?.status || "").toLowerCase() === "pending verification")
+      .reduce((s, p) => s + Number(p?.amount || 0), 0);
+    const totalOutstanding = safeReservations
+      .filter((r) => !["Cancelled", "Rejected", "cancelled", "rejected"].includes(r?.status))
+      .reduce((s, r) => s + getResBalance(r), 0);
 
     return { approvedTotal, pendingCount, pendingAmount, totalOutstanding };
-  }, [payments, reservations]);
+  }, [safePayments, safeReservations]);
 
   const handleVerify = async (payment, status) => {
     setVerifying(true);
@@ -82,7 +106,7 @@ const PaymentManagement = () => {
       await refreshAll();
       setInspectPayment(null);
       setReviewNotes("");
-      notify(`Payment ${payment.receiptNumber} marked as ${status}.`, "success");
+      notify(`Payment ${getReceipt(payment)} marked as ${status}.`, "success");
     } catch (err) {
       notify(extractErrorMessage(err, "Verification update failed."), "error");
     } finally {
@@ -92,8 +116,8 @@ const PaymentManagement = () => {
 
   const openRecordPayment = () => {
     const first = reservationsWithBalance[0];
-    setTargetResId(first?.id || "");
-    setRecAmount(first ? String(first.balance) : "");
+    setTargetResId(first ? String(first.id) : "");
+    setRecAmount(first ? String(getResBalance(first)) : "");
     setRecType("Full Payment");
     setRecMethod("Cash");
     setRecRef("");
@@ -103,7 +127,7 @@ const PaymentManagement = () => {
 
   const handleRecordDirect = async (e) => {
     e.preventDefault();
-    const res = reservations.find((r) => r.id === targetResId);
+    const res = safeReservations.find((r) => String(r.id) === String(targetResId));
     if (!res) {
       notify("Select a valid reservation.", "error");
       return;
@@ -115,8 +139,9 @@ const PaymentManagement = () => {
       return;
     }
 
-    if (amt > Number(res.balance) + 0.01) {
-      notify(`Amount cannot exceed remaining balance (${formatPesoExact(res.balance)}).`, "error");
+    const bal = getResBalance(res);
+    if (amt > bal + 0.01) {
+      notify(`Amount cannot exceed remaining balance (${formatPesoExact(bal)}).`, "error");
       return;
     }
 
@@ -124,12 +149,16 @@ const PaymentManagement = () => {
     try {
       await paymentService.create({
         reservationId: res.id,
+        reservation_id: res.id,
         amount: amt,
         paymentType: recType,
+        payment_type: recType,
         method: recMethod,
         referenceCode: recRef.trim(),
+        reference_code: recRef.trim(),
         notes: recNotes.trim(),
         autoApprove: true,
+        auto_approve: true,
       });
       await refreshAll();
       setRecordOpen(false);
@@ -147,25 +176,25 @@ const PaymentManagement = () => {
       header: "Receipt / Ref",
       render: (p) => (
         <div className="text-xs">
-          <p className="font-mono-num font-semibold text-[#152423]">{p.receiptNumber}</p>
-          <p className="text-[11px] text-[#5A6D6B] font-mono-num">{p.reservationRef}</p>
+          <p className="font-mono-num font-semibold text-[#152423]">{getReceipt(p)}</p>
+          <p className="text-[11px] text-[#5A6D6B] font-mono-num">{getPayRef(p)}</p>
         </div>
       ),
     },
     {
       key: "guest",
       header: "Guest",
-      render: (p) => <span className="text-xs font-medium">{p.guestName}</span>,
+      render: (p) => <span className="text-xs font-medium">{getResGuest(p)}</span>,
     },
     {
       key: "method",
       header: "Type & Method",
       render: (p) => (
         <div className="text-xs">
-          <p>{p.paymentType}</p>
+          <p>{getPayType(p)}</p>
           <p className="text-[11px] text-[#5A6D6B]">
-            {p.method}
-            {p.referenceCode ? ` · ${p.referenceCode}` : ""}
+            {p?.method}
+            {getRefCode(p) ? ` · ${getRefCode(p)}` : ""}
           </p>
         </div>
       ),
@@ -174,19 +203,21 @@ const PaymentManagement = () => {
       key: "amount",
       header: "Amount",
       align: "right",
-      render: (p) => <span className="text-xs font-semibold">{formatPesoExact(p.amount)}</span>,
+      render: (p) => <span className="text-xs font-semibold">{formatPesoExact(p?.amount || 0)}</span>,
     },
     {
       key: "date",
       header: "Submitted",
       render: (p) => (
-        <span className="text-xs text-[#5A6D6B]">{formatDateTimeDisplay(p.createdAt)}</span>
+        <span className="text-xs text-[#5A6D6B]">
+          {getCreatedAt(p) ? formatDateTimeDisplay(getCreatedAt(p)) : "—"}
+        </span>
       ),
     },
     {
       key: "status",
       header: "Status",
-      render: (p) => <StatusBadge status={p.status} />,
+      render: (p) => <StatusBadge status={p?.status} />,
     },
     {
       key: "actions",
@@ -194,7 +225,7 @@ const PaymentManagement = () => {
       align: "right",
       render: (p) => (
         <div className="inline-flex items-center gap-1.5">
-          {p.status === "Pending Verification" && (
+          {p?.status === "Pending Verification" && (
             <>
               <button
                 type="button"
@@ -218,7 +249,7 @@ const PaymentManagement = () => {
             type="button"
             onClick={() => {
               setInspectPayment(p);
-              setReviewNotes(p.notes || "");
+              setReviewNotes(p?.notes || "");
             }}
             title="Inspect payment proof"
             className="p-1.5 rounded-lg border border-[#DCE5E3] hover:bg-[#F5F8F7] cursor-pointer"
@@ -230,7 +261,10 @@ const PaymentManagement = () => {
     },
   ];
 
-  const selectedReservation = reservations.find((r) => r.id === targetResId);
+  const selectedReservation = safeReservations.find(
+    (r) => String(r.id) === String(targetResId)
+  );
+  const proofUrl = inspectPayment ? getProofUrl(inspectPayment) : "";
 
   return (
     <div className="space-y-6">
@@ -276,8 +310,10 @@ const PaymentManagement = () => {
       <Modal
         open={Boolean(inspectPayment)}
         onClose={() => setInspectPayment(null)}
-        title={`Payment Review — ${inspectPayment?.receiptNumber || ""}`}
-        subtitle={`${inspectPayment?.guestName} · Reservation ${inspectPayment?.reservationRef}`}
+        title={`Payment Review — ${inspectPayment ? getReceipt(inspectPayment) : ""}`}
+        subtitle={`${inspectPayment ? getResGuest(inspectPayment) : ""} · Reservation ${
+          inspectPayment ? getPayRef(inspectPayment) : ""
+        }`}
         maxWidth="lg"
       >
         {inspectPayment && (
@@ -286,7 +322,7 @@ const PaymentManagement = () => {
               <div>
                 <p className="text-[#5A6D6B]">Amount</p>
                 <p className="text-base font-bold text-[#143E3B] tabular-nums">
-                  {formatPesoExact(inspectPayment.amount)}
+                  {formatPesoExact(inspectPayment.amount || 0)}
                 </p>
               </div>
               <div>
@@ -298,21 +334,21 @@ const PaymentManagement = () => {
               <div>
                 <p className="text-[#5A6D6B]">Method & Type</p>
                 <p className="font-medium text-[#152423]">
-                  {inspectPayment.method} · {inspectPayment.paymentType}
+                  {inspectPayment.method} · {getPayType(inspectPayment)}
                 </p>
               </div>
               <div>
                 <p className="text-[#5A6D6B]">Reference Code</p>
-                <p className="font-mono-num font-medium">{inspectPayment.referenceCode || "—"}</p>
+                <p className="font-mono-num font-medium">{getRefCode(inspectPayment) || "—"}</p>
               </div>
             </div>
 
-            {inspectPayment.proofImageUrl ? (
+            {proofUrl ? (
               <div>
                 <p className="text-xs font-medium text-[#2A3B39] mb-2">Submitted Payment Proof</p>
                 <div className="rounded-lg overflow-hidden border border-[#DCE5E3] bg-[#F5F8F7]">
                   <SafeImage
-                    src={inspectPayment.proofImageUrl}
+                    src={proofUrl}
                     alt="Payment proof"
                     className="w-full max-h-80 object-contain"
                   />
@@ -376,12 +412,12 @@ const PaymentManagement = () => {
             onChange={(e) => {
               const id = e.target.value;
               setTargetResId(id);
-              const found = reservations.find((r) => r.id === id);
-              if (found) setRecAmount(String(found.balance));
+              const found = safeReservations.find((r) => String(r.id) === String(id));
+              if (found) setRecAmount(String(getResBalance(found)));
             }}
             options={reservationsWithBalance.map((r) => ({
-              value: r.id,
-              label: `${r.referenceNumber} — ${r.guestName} (Bal: ${formatPesoExact(r.balance)})`,
+              value: String(r.id),
+              label: `${getResRef(r)} — ${getResGuest(r)} (Bal: ${formatPesoExact(getResBalance(r))})`,
             }))}
           />
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -412,13 +448,13 @@ const PaymentManagement = () => {
             type="number"
             step="0.01"
             min="1"
-            max={selectedReservation?.balance}
+            max={selectedReservation ? getResBalance(selectedReservation) : undefined}
             required
             value={recAmount}
             onChange={(e) => setRecAmount(e.target.value)}
             hint={
               selectedReservation
-                ? `Remaining balance: ${formatPesoExact(selectedReservation.balance)}`
+                ? `Remaining balance: ${formatPesoExact(getResBalance(selectedReservation))}`
                 : undefined
             }
           />
