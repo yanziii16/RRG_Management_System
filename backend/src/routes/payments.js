@@ -2,13 +2,27 @@ const express = require('express');
 const router = express.Router();
 const db = require('../db');
 
-function formatPayment(row) {
+function formatPayment(row, reservation = null) {
+  const resId = row.reservation_id ?? row.reservationId;
+  const resRef =
+    row.reservation_ref ||
+    row.reservationRef ||
+    reservation?.reference_number ||
+    reservation?.referenceNumber ||
+    (resId ? `RES-${String(resId).padStart(4, '0')}` : '');
+  const guestName =
+    row.guest_name ||
+    row.guestName ||
+    reservation?.guest_name ||
+    reservation?.guestName ||
+    '';
+
   return {
     id: row.id,
-    receiptNumber: row.receipt_number || row.receiptNumber || `RCP-${row.id}`,
-    reservationId: row.reservation_id ?? row.reservationId,
-    reservationRef: row.reservation_ref || row.reservationRef || '',
-    guestName: row.guest_name || row.guestName || '',
+    receiptNumber: row.receipt_number || row.receiptNumber || `RCP-${String(row.id).padStart(4, '0')}`,
+    reservationId: resId,
+    reservationRef: resRef,
+    guestName,
     paymentType: row.payment_type || row.paymentType || 'Down Payment',
     method: row.method || 'Cash',
     referenceCode: row.reference_code || row.referenceCode || '',
@@ -22,8 +36,13 @@ function formatPayment(row) {
 
 router.get('/', async (req, res, next) => {
   try {
-    const result = await db.query('SELECT * FROM payments ORDER BY id DESC');
-    return res.json((result.rows || []).map(formatPayment));
+    const result = await db.query(
+      `SELECT p.*, r.reference_number AS reservation_ref, r.guest_name AS guest_name
+       FROM payments p
+       LEFT JOIN reservations r ON r.id = p.reservation_id
+       ORDER BY p.id DESC`
+    );
+    return res.json((result.rows || []).map((row) => formatPayment(row)));
   } catch (err) {
     if (err.code === '42P01') {
       return res.json([]);
@@ -39,9 +58,12 @@ router.post('/', async (req, res, next) => {
     const paymentType = req.body.paymentType || req.body.payment_type || 'Down Payment';
     const method = req.body.method || 'Cash';
     const referenceCode = String(req.body.referenceCode || req.body.reference_code || '').trim();
+    const proofImageUrl = String(
+      req.body.proofImageUrl || req.body.proof_image_url || ''
+    ).trim();
     const notes = String(req.body.notes || '').trim();
-    const status = req.body.autoApprove ? 'Approved' : 'Pending Verification';
-    const receiptNumber = `RCP-${Date.now()}`;
+    const shouldAutoApprove = Boolean(req.body.autoApprove ?? req.body.auto_approve);
+    const status = shouldAutoApprove ? 'Approved' : 'Pending Verification';
 
     if (!reservationId || !Number.isFinite(amount) || amount <= 0) {
       return res.status(400).json({ error: 'Valid reservation and positive amount are required.' });
@@ -53,24 +75,20 @@ router.post('/', async (req, res, next) => {
     }
 
     const reservation = resLookup.rows[0];
-    const reservationRef = reservation.reference_number || reservation.referenceNumber || `RES-${reservation.id}`;
-    const guestName = reservation.guest_name || reservation.guestName || '';
 
     const inserted = await db.query(
       `INSERT INTO payments (
-        receipt_number, reservation_id, reservation_ref, guest_name,
-        payment_type, method, reference_code, amount, status, notes
+        reservation_id, payment_type, method, reference_code,
+        proof_image_url, amount, status, notes
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
       RETURNING *`,
       [
-        receiptNumber,
         reservation.id,
-        reservationRef,
-        guestName,
         paymentType,
         method,
         referenceCode,
+        proofImageUrl,
         amount,
         status,
         notes,
@@ -86,7 +104,7 @@ router.post('/', async (req, res, next) => {
       ]);
     }
 
-    return res.status(201).json(formatPayment(inserted.rows[0]));
+    return res.status(201).json(formatPayment(inserted.rows[0], reservation));
   } catch (err) {
     return next(err);
   }
