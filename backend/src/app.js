@@ -1096,6 +1096,7 @@ app.use('/api/rooms', staff, require('./routes/rooms'));
 app.use('/api/guest-counts', staff, require('./routes/guestCounts'));
 app.use('/api/guests', staff, require('./routes/guests'));
 app.use('/api/reservations', staff, require('./routes/reservations'));
+app.use('/api/payments', staff, require('./routes/payments'));
 
 app.use(notFoundHandler);
 app.use(errorHandler);
