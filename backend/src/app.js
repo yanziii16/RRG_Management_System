@@ -317,11 +317,19 @@ app.post('/api/accommodations', admin, async (req, res, next) => {
       placeholders.push(`$${values.length}${formatted.cast}`);
     }
 
+    const safeValues = values.map((val, idx) => {
+      const col = insertCols[idx];
+      if (typeof val === "string" && ["code", "status", "type", "category", "room_number"].includes(col)) {
+        return val.trim().slice(0, 20);
+      }
+      return val;
+    });
+
     const result = await db.query(
-      `INSERT INTO rooms (${insertCols.join(', ')})
-       VALUES (${placeholders.join(', ')})
-       RETURNING *`,
-      values
+      `INSERT INTO rooms (${insertCols.join(", ")})
+      VALUES (${placeholders.join(", ")})
+      RETURNING *`,
+      safeValues
     );
 
     const created = result.rows[0];
