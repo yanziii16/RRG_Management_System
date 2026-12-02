@@ -38,7 +38,31 @@ function formatPayment(row, reservation = null) {
 router.get('/', async (req, res, next) => {
   try {
     const result = await db.query('SELECT * FROM payments ORDER BY id DESC');
-    return res.json((result.rows || []).map((row) => formatPayment(row)));
+    const paymentRows = result.rows || [];
+    const resIds = [
+      ...new Set(
+        paymentRows
+          .map((p) => p.reservation_id ?? p.reservationId)
+          .filter((id) => id !== null && id !== undefined)
+      ),
+    ];
+
+    const resMap = new Map();
+    if (resIds.length > 0) {
+      const resRows = await db.query('SELECT * FROM reservations WHERE id = ANY($1::int[])', [
+        resIds,
+      ]);
+      for (const r of resRows.rows || []) {
+        resMap.set(Number(r.id), r);
+      }
+    }
+
+    return res.json(
+      paymentRows.map((row) => {
+        const rid = Number(row.reservation_id ?? row.reservationId);
+        return formatPayment(row, resMap.get(rid) || null);
+      })
+    );
   } catch (err) {
     if (err.code === '42P01') {
       return res.json([]);
@@ -51,7 +75,6 @@ router.post('/', async (req, res, next) => {
   try {
     const reservationId = req.body.reservationId ?? req.body.reservation_id;
     const amount = Number(req.body.amount);
-    const paymentType = req.body.paymentType || req.body.payment_type || 'Down Payment';
     const method = req.body.method || 'Cash';
     const referenceCode = String(req.body.referenceCode || req.body.reference_code || '').trim();
     const proofImageUrl = String(
@@ -74,14 +97,13 @@ router.post('/', async (req, res, next) => {
 
     const inserted = await db.query(
       `INSERT INTO payments (
-        reservation_id, payment_type, method, reference_code,
+        reservation_id, method, reference_code,
         proof_image_url, amount, status, notes
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      VALUES ($1, $2, $3, $4, $5, $6, $7)
       RETURNING *`,
       [
         reservation.id,
-        paymentType,
         method,
         referenceCode,
         proofImageUrl,
