@@ -81,7 +81,7 @@ async function listReservations({ date, status, type, guest_id }) {
     where.push(sql.replaceAll('?', `$${values.length}`));
   };
   if (date) add('(r.check_in <= ?::date AND r.check_out >= ?::date)', date);
-  if (status) add('r.status = ?', status);
+  if (status) add('LOWER(r.status) = LOWER(?)', status);
   if (type) add('r.type = ?', type);
   if (guest_id) add('r.guest_id = ?', guest_id);
   const sql = `${BASE_SELECT} ${
@@ -96,7 +96,7 @@ async function listReservations({ date, status, type, guest_id }) {
 }
 
 async function findConflict(client, input) {
-  const active = "status IN ('reserved', 'checked_in')";
+  const active = "LOWER(status) IN ('reserved', 'confirmed', 'checked_in')";
   if (input.type === 'day_cottage') {
     const { rows } = await client.query(
       `SELECT id FROM reservations
@@ -221,37 +221,80 @@ async function createReservation(input, userId) {
   });
 }
 
+function normalizeAction(raw) {
+  const s = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+
+  const map = {
+    pending: 'pending',
+    reserved: 'reserved',
+    confirm: 'confirmed',
+    confirmed: 'confirmed',
+    checkin: 'checked_in',
+    checked_in: 'checked_in',
+    checkout: 'checked_out',
+    checked_out: 'checked_out',
+    complete: 'completed',
+    completed: 'completed',
+    cancel: 'cancelled',
+    cancelled: 'cancelled',
+    canceled: 'cancelled',
+    reject: 'rejected',
+    rejected: 'rejected',
+  };
+
+  return map[s] || s;
+}
+
 const RULES = {
-  cancel(r) {
-    if (r.status === 'checked_in') throw conflict('A checked-in reservation cannot be cancelled');
-    if (r.status === 'checked_out') throw conflict('A checked-out reservation cannot be cancelled');
-    if (r.status === 'cancelled') throw conflict('Reservation is already cancelled');
-    return 'cancelled';
+  pending() {
+    return 'pending';
   },
-  checkin(r) {
-    if (r.status === 'checked_in') throw conflict('Reservation is already checked in');
-    if (r.status !== 'reserved') {
-      throw conflict(`A ${r.status.replace('_', ' ')} reservation cannot be checked in`);
-    }
-    if (r.check_in !== todayManila()) {
-      throw conflict('Check-in is only allowed on the reservation date');
-    }
+  reserved() {
+    return 'reserved';
+  },
+  confirmed() {
+    return 'confirmed';
+  },
+  checked_in() {
     return 'checked_in';
   },
-  checkout(r) {
-    if (r.type === 'day_cottage') throw conflict('Only overnight reservations are checked out');
-    if (r.status === 'checked_out') throw conflict('Reservation is already checked out');
-    if (r.status !== 'checked_in') throw conflict('Reservation has not been checked in');
+  checked_out() {
     return 'checked_out';
+  },
+  completed() {
+    return 'completed';
+  },
+  cancelled(r) {
+    if (r.status === 'cancelled') return 'cancelled';
+    return 'cancelled';
+  },
+  rejected() {
+    return 'rejected';
   },
 };
 
 async function changeStatus(id, action) {
+  const normalized = normalizeAction(action);
+  const handler = RULES[normalized];
+  if (!handler) {
+    throw badRequest(`Unsupported reservation status transition: ${action}`);
+  }
+
   return withTransaction(async (client) => {
     const { rows } = await client.query('SELECT * FROM reservations WHERE id = $1 FOR UPDATE', [id]);
     if (!rows[0]) throw notFound('Reservation not found');
-    const next = RULES[action](rows[0]);
-    await client.query('UPDATE reservations SET status = $1 WHERE id = $2', [next, id]);
+    const next = handler(rows[0]);
+    try {
+      await client.query('UPDATE reservations SET status = $1 WHERE id = $2', [next, id]);
+    } catch (err) {
+      if (err.code === '23514') {
+        throw badRequest(`Database rejected status "${next}". Update reservations_status_check if needed.`);
+      }
+      throw err;
+    }
     return getReservation(id, client);
   });
 }
