@@ -361,6 +361,8 @@ router.patch('/:id/verify', async (req, res, next) => {
     if (statusCol) {
       values.push(status);
       setClauses.push(`${statusCol} = $${values.length}`);
+    } else {
+      console.warn('PATCH /api/payments/:id/verify: no status column found on payments table.');
     }
 
     if (cols.has('notes')) {
@@ -379,19 +381,28 @@ router.patch('/:id/verify', async (req, res, next) => {
     }
 
     const prevStatus = getRowStatus(prev);
+    const resId = Number(prev.reservation_id ?? prev.reservationId);
+    let reservation = null;
 
-    if (prevStatus !== 'Approved' && status === 'Approved' && prev.reservation_id) {
+    if (Number.isInteger(resId) && resId > 0) {
+      try {
+        const resLookup = await db.query('SELECT * FROM reservations WHERE id = $1', [resId]);
+        reservation = resLookup.rows[0] || null;
+      } catch (_) {}
+    }
+
+    if (prevStatus !== 'Approved' && status === 'Approved' && Number.isInteger(resId) && resId > 0) {
       try {
         await db.query(
           'UPDATE reservations SET balance = GREATEST(0, COALESCE(balance, 0) - $1) WHERE id = $2',
-          [Number(prev.amount || 0), prev.reservation_id]
+          [Number(prev.amount || 0), resId]
         );
       } catch (balErr) {
         if (balErr.code !== '42703') throw balErr;
       }
     }
 
-    return res.json(formatPayment(updatedRow));
+    return res.json(formatPayment(updatedRow, reservation));
   } catch (err) {
     console.error('PATCH /api/payments/:id/verify failed:', err);
     return next(err);
