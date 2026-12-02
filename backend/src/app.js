@@ -1218,7 +1218,7 @@ app.post('/api/reservations/check', handleAvailabilityCheck);
 
 app.use('/api/auth', require('./routes/auth'));
 
-app.use('/api/upload', admin, uploadRoutes);
+app.use('/api/upload', authenticate, uploadRoutes);
 app.use('/api/users', admin, require('./routes/users'));
 app.use('/api/rates', admin, require('./routes/rates'));
 app.use('/api/settings', authenticate, require('./routes/settings'));
