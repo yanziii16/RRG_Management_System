@@ -22,11 +22,12 @@ router.get('/', async (req, res, next) => {
   }
 });
 
-router.post('/', async (req, res, next) => {
+async function handleUpsertOrUpdateRental(req, res, next) {
   try {
     const reservationId = Number(
-      req.body.reservationId ?? req.body.reservation_id ?? req.params.id
+      req.params.id ?? req.body.reservationId ?? req.body.reservation_id
     );
+    const rentalId = Number(req.body.rentalId ?? req.body.rental_id ?? req.body.id);
     const itemName = String(
       req.body.itemName ?? req.body.item_name ?? req.body.name ?? ''
     ).trim();
@@ -35,13 +36,32 @@ router.post('/', async (req, res, next) => {
       req.body.unitPrice ?? req.body.unit_price ?? req.body.price ?? 0
     );
 
-    if (!Number.isInteger(reservationId) || reservationId <= 0 || !itemName) {
-      return res
-        .status(400)
-        .json({ error: 'Valid reservationId and itemName are required.' });
+    if (!Number.isInteger(reservationId) || reservationId <= 0) {
+      return res.status(400).json({ error: 'Valid reservation id is required.' });
     }
 
     const totalPrice = Number((quantity * unitPrice).toFixed(2));
+
+    if (Number.isInteger(rentalId) && rentalId > 0) {
+      const updated = await db.query(
+        `UPDATE rentals
+         SET item_name = COALESCE(NULLIF($1, ''), item_name),
+             quantity = $2,
+             unit_price = $3,
+             total_price = $4
+         WHERE id = $5 AND reservation_id = $6
+         RETURNING *`,
+        [itemName, quantity, unitPrice, totalPrice, rentalId, reservationId]
+      );
+      if (updated.rowCount) {
+        return res.json(updated.rows[0]);
+      }
+    }
+
+    if (!itemName) {
+      return res.status(400).json({ error: 'Valid itemName is required.' });
+    }
+
     const inserted = await db.query(
       `INSERT INTO rentals (reservation_id, item_name, quantity, unit_price, total_price)
        VALUES ($1, $2, $3, $4, $5)
@@ -55,6 +75,10 @@ router.post('/', async (req, res, next) => {
     }
     return next(err);
   }
-});
+}
+
+router.post('/', handleUpsertOrUpdateRental);
+router.put('/', handleUpsertOrUpdateRental);
+router.patch('/', handleUpsertOrUpdateRental);
 
 module.exports = router;
