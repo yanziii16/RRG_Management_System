@@ -207,6 +207,53 @@ app.get('/api/accommodations', async (req, res, next) => {
   }
 });
 
+app.delete('/api/accommodations/:id', admin, async (req, res, next) => {
+  try {
+    if (!db || typeof db.query !== 'function') {
+      return res.status(500).json({ error: 'Database connection unavailable' });
+    }
+
+    const rawId = String(req.params.id || '').trim();
+
+    if (rawId.startsWith('cottage-')) {
+      const cottageId = Number(rawId.replace(/^cottage-/, ''));
+      if (!Number.isInteger(cottageId) || cottageId <= 0) {
+        return res.status(400).json({ error: 'Invalid cottage id' });
+      }
+      const deleted = await db.query(
+        'DELETE FROM cottages WHERE id = $1 RETURNING *',
+        [cottageId]
+      );
+      if (!deleted.rowCount) {
+        return res.status(404).json({ error: 'Cottage not found' });
+      }
+      return res.json({ deleted: true, id: rawId });
+    }
+
+    const roomId = Number(rawId.replace(/^room-/, ''));
+    if (!Number.isInteger(roomId) || roomId <= 0) {
+      return res.status(400).json({ error: 'Invalid room id' });
+    }
+
+    const deleted = await db.query(
+      'DELETE FROM rooms WHERE id = $1 RETURNING *',
+      [roomId]
+    );
+    if (!deleted.rowCount) {
+      return res.status(404).json({ error: 'Room not found' });
+    }
+
+    return res.json({ deleted: true, id: rawId });
+  } catch (err) {
+    if (err?.code === '23503') {
+      return res.status(409).json({
+        error: 'Cannot delete room because existing reservations reference it',
+      });
+    }
+    return next(err);
+  }
+});
+
 app.get('/api/facilities', async (req, res, next) => {
   try {
     if (db && typeof db.query === 'function') {
