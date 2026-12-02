@@ -25,7 +25,7 @@ const availabilitySchema = z.object({ date, session });
 router.get(
   '/',
   asyncHandler(async (req, res) => {
-    const all = req.query.all === 'true' && req.user.role === 'admin';
+    const all = req.query.all === 'true' && req.user?.role === 'admin';
     const { rows } = await query(`SELECT * FROM cottages ${all ? '' : 'WHERE active'} ORDER BY name`);
     res.json(rows);
   })
