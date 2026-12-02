@@ -57,6 +57,25 @@ function normalizeImages(rawImages) {
     .filter(Boolean);
 }
 
+function normalizeDayUseRates(raw) {
+  const obj = raw && typeof raw === 'object' ? raw : {};
+  return {
+    Morning: Number(obj.Morning ?? obj.morning ?? 0) || 0,
+    Afternoon: Number(obj.Afternoon ?? obj.afternoon ?? 0) || 0,
+    Night: Number(obj.Night ?? obj.night ?? 0) || 0,
+  };
+}
+
+function normalizeAmenities(raw) {
+  if (Array.isArray(raw)) {
+    return raw.map((x) => String(x || '').trim()).filter(Boolean);
+  }
+  if (typeof raw === 'string') {
+    return raw.split(',').map((x) => x.trim()).filter(Boolean);
+  }
+  return [];
+}
+
 function pickUpdatedString(incoming, fallback) {
   if (incoming === undefined || incoming === null) return fallback ?? '';
   const trimmed = String(incoming).trim();
@@ -115,6 +134,9 @@ app.post('/api/accommodations', admin, async (req, res, next) => {
       const rate = parseOptionalNonNegativeNumber(rawRate);
       const rawWeekendRate = req.body?.weekend_rate ?? req.body?.weekendRate;
       const weekendRate = parseOptionalNonNegativeNumber(rawWeekendRate);
+      const dayUseRates = normalizeDayUseRates(
+        req.body?.dayUseRates ?? req.body?.day_use_rates
+      );
       const active =
         req.body?.active !== undefined
           ? Boolean(req.body.active)
@@ -140,8 +162,8 @@ app.post('/api/accommodations', admin, async (req, res, next) => {
       }
 
       const result = await db.query(
-        `INSERT INTO cottages (name, type, rate, weekend_rate, capacity, active, images)
-         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
+        `INSERT INTO cottages (name, type, rate, weekend_rate, capacity, active, images, day_use_rates)
+         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb)
          RETURNING *`,
         [
           cottageName,
@@ -151,6 +173,7 @@ app.post('/api/accommodations', admin, async (req, res, next) => {
           capacity,
           active,
           JSON.stringify(images),
+          JSON.stringify(dayUseRates),
         ]
       );
       const created = result.rows[0];
@@ -161,6 +184,7 @@ app.post('/api/accommodations', admin, async (req, res, next) => {
         cottage_type: created?.type,
         category: displayCategory,
         images: normalizeImages(created?.images),
+        dayUseRates: normalizeDayUseRates(created?.day_use_rates),
         status: created?.active ? 'available' : 'unavailable',
       });
     }
@@ -170,6 +194,9 @@ app.post('/api/accommodations', admin, async (req, res, next) => {
     ).trim();
     const rawType = String(req.body?.type ?? '').trim();
     const roomType = !rawType || rawType.toLowerCase() === 'room' ? 'family' : rawType;
+    const description = String(req.body?.description ?? '').trim();
+    const beds = String(req.body?.beds ?? 'Standard bedding').trim() || 'Standard bedding';
+    const amenities = normalizeAmenities(req.body?.amenities);
 
     const rawRatePerNight =
       req.body?.rate_per_night ??
@@ -203,12 +230,15 @@ app.post('/api/accommodations', admin, async (req, res, next) => {
     }
 
     const result = await db.query(
-      `INSERT INTO rooms (room_number, type, rate_per_night, weekend_rate, capacity, active, images)
-       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
+      `INSERT INTO rooms (room_number, type, description, beds, amenities, rate_per_night, weekend_rate, capacity, active, images)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10::jsonb)
        RETURNING *`,
       [
         roomNumber,
         roomType,
+        description,
+        beds,
+        JSON.stringify(amenities),
         ratePerNight,
         weekendRate,
         capacity,
@@ -223,6 +253,9 @@ app.post('/api/accommodations', admin, async (req, res, next) => {
       id: created?.id ? `room-${created.id}` : undefined,
       name: created?.room_number,
       category: 'Room',
+      description: created?.description ?? '',
+      beds: created?.beds || 'Standard bedding',
+      amenities: normalizeAmenities(created?.amenities),
       rate: created?.rate_per_night,
       images: normalizeImages(created?.images),
       status: created?.active ? 'available' : 'unavailable',
@@ -251,6 +284,9 @@ app.get('/api/accommodations', async (req, res, next) => {
             category: r.category || 'Room',
             room_category: r.type,
             name: r.room_number || r.name || r.room_name || r.title || 'Room',
+            description: r.description ?? '',
+            beds: r.beds || 'Standard bedding',
+            amenities: normalizeAmenities(r.amenities),
             capacity: r.capacity ?? r.max_guests ?? r.guests ?? 2,
             rate: r.rate_per_night ?? r.rate ?? r.price ?? r.nightly_rate ?? 0,
             images: normalizeImages(r.images),
@@ -274,6 +310,7 @@ app.get('/api/accommodations', async (req, res, next) => {
             name: c.name || c.cottage_name || c.title || 'Cottage',
             capacity: c.capacity ?? c.max_guests ?? c.guests ?? 4,
             rate: c.rate ?? c.price ?? c.hourly_rate ?? 0,
+            dayUseRates: normalizeDayUseRates(c.day_use_rates),
             images: normalizeImages(c.images),
             status: c.status || (isActive ? 'available' : 'unavailable'),
           });
@@ -340,6 +377,11 @@ async function handleUpdateAccommodation(req, res, next) {
             ? req.body.weekendRate
             : existing.weekend_rate;
       const weekendRate = parseOptionalNonNegativeNumber(rawWeekendRate);
+      const hasDayUseField =
+        req.body?.dayUseRates !== undefined || req.body?.day_use_rates !== undefined;
+      const dayUseRates = hasDayUseField
+        ? normalizeDayUseRates(req.body?.dayUseRates ?? req.body?.day_use_rates)
+        : normalizeDayUseRates(existing.day_use_rates);
       const active =
         req.body?.isAvailable !== undefined
           ? Boolean(req.body.isAvailable) && req.body?.status !== 'Maintenance'
@@ -365,8 +407,8 @@ async function handleUpdateAccommodation(req, res, next) {
 
       const updated = await db.query(
         `UPDATE cottages
-         SET name = $1, type = $2, rate = $3, weekend_rate = $4, capacity = $5, active = $6, images = $7::jsonb
-         WHERE id = $8
+         SET name = $1, type = $2, rate = $3, weekend_rate = $4, capacity = $5, active = $6, images = $7::jsonb, day_use_rates = $8::jsonb
+         WHERE id = $9
          RETURNING *`,
         [
           cottageName,
@@ -376,6 +418,7 @@ async function handleUpdateAccommodation(req, res, next) {
           capacity,
           active,
           JSON.stringify(finalImages),
+          JSON.stringify(dayUseRates),
           cottageId,
         ]
       );
@@ -388,6 +431,7 @@ async function handleUpdateAccommodation(req, res, next) {
         cottage_type: row.type,
         category: String(req.body?.category || '').trim() === 'Umbrella' ? 'Umbrella' : 'Cottage',
         images: normalizeImages(row.images),
+        dayUseRates: normalizeDayUseRates(row.day_use_rates),
         status: row.active ? 'available' : 'unavailable',
       });
     }
@@ -412,6 +456,14 @@ async function handleUpdateAccommodation(req, res, next) {
       !rawType || rawType.toLowerCase() === 'room'
         ? existing.type || 'family'
         : rawType;
+    const description = pickUpdatedString(req.body?.description, existing.description ?? '');
+    const beds =
+      pickUpdatedString(req.body?.beds, existing.beds || 'Standard bedding') ||
+      'Standard bedding';
+    const amenities =
+      req.body?.amenities !== undefined
+        ? normalizeAmenities(req.body.amenities)
+        : normalizeAmenities(existing.amenities);
 
     const rawRatePerNight =
       req.body?.rate_per_night ??
@@ -457,12 +509,15 @@ async function handleUpdateAccommodation(req, res, next) {
 
     const updated = await db.query(
       `UPDATE rooms
-       SET room_number = $1, type = $2, rate_per_night = $3, weekend_rate = $4, capacity = $5, active = $6, images = $7::jsonb
-       WHERE id = $8
+       SET room_number = $1, type = $2, description = $3, beds = $4, amenities = $5::jsonb, rate_per_night = $6, weekend_rate = $7, capacity = $8, active = $9, images = $10::jsonb
+       WHERE id = $11
        RETURNING *`,
       [
         roomNumber,
         roomType,
+        description,
+        beds,
+        JSON.stringify(amenities),
         ratePerNight,
         weekendRate,
         capacity,
@@ -478,6 +533,9 @@ async function handleUpdateAccommodation(req, res, next) {
       id: `room-${row.id}`,
       name: row.room_number,
       category: 'Room',
+      description: row.description ?? '',
+      beds: row.beds || 'Standard bedding',
+      amenities: normalizeAmenities(row.amenities),
       rate: row.rate_per_night,
       images: normalizeImages(row.images),
       status: row.active ? 'available' : 'unavailable',
@@ -745,8 +803,6 @@ function formatGalleryRow(row) {
     id: row?.id ? `gallery-${row.id}` : undefined,
   };
 }
-
-
 
 app.get('/api/gallery', async (req, res, next) => {
   try {
