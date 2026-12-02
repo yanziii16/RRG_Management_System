@@ -8,11 +8,9 @@ const { notFoundHandler, errorHandler } = require('./middleware/error');
 const uploadRoutes = require('./routes/uploadRoutes');
 
 const app = express();
-app.set('trust proxy', 1); // Render sits behind a proxy
+app.set('trust proxy', 1);
 app.use(helmet());
 
-// CORS allows only the real frontend address (CLIENT_URL), never "*"
-// Allowed frontends: comma-separated list in config.clientUrl, plus this project's Vercel preview URLs
 const allowedOrigins = String(config.clientUrl || '')
   .split(',')
   .map((s) => s.trim().replace(/\/$/, ''))
@@ -22,21 +20,20 @@ const vercelPreview = /^https:\/\/rrg-management-system-[a-z0-9]+-yanaa1605\.ver
 app.use(
   cors({
     origin(origin, callback) {
-      if (!origin) return callback(null, true); // curl, health checks
+      if (!origin) return callback(null, true);
       if (allowedOrigins.includes(origin) || vercelPreview.test(origin)) {
         return callback(null, true);
       }
-      return callback(null, false); // browser blocks it, server doesn't crash
+      return callback(null, false);
     },
     exposedHeaders: ['X-Refresh-Token'],
   })
 );
 app.use(express.json({ limit: '100kb' }));
 
-const staff = [authenticate]; // any logged-in cashier or admin
-const admin = [authenticate, requireRole('admin')]; // FR-02: admin only
+const staff = [authenticate];
+const admin = [authenticate, requireRole('admin')];
 
-// Required by Activity 15: exactly {"status":"ok"}, no database
 app.get('/api/health', (req, res) => res.json({ status: 'ok' }));
 
 function parseOptionalNonNegativeNumber(value) {
@@ -58,6 +55,12 @@ function normalizeImages(rawImages) {
       return '';
     })
     .filter(Boolean);
+}
+
+function pickUpdatedString(incoming, fallback) {
+  if (incoming === undefined || incoming === null) return fallback ?? '';
+  const trimmed = String(incoming).trim();
+  return trimmed === '' ? (fallback ?? '') : trimmed;
 }
 
 function isCottageRequest(body) {
@@ -162,7 +165,6 @@ app.post('/api/accommodations', admin, async (req, res, next) => {
       });
     }
 
-    // Matches CREATE TABLE rooms (room_number, type, rate_per_night, weekend_rate, capacity, active)
     const roomNumber = String(
       req.body?.room_number || req.body?.name || req.body?.room_name || req.body?.title || ''
     ).trim();
@@ -233,7 +235,6 @@ app.post('/api/accommodations', admin, async (req, res, next) => {
   }
 });
 
-// Public read endpoints for the frontend guest/browsing pages
 app.get('/api/accommodations', async (req, res, next) => {
   try {
     const items = [];
@@ -257,7 +258,7 @@ app.get('/api/accommodations', async (req, res, next) => {
           });
         }
       } catch (_) {
-        // Ignore if there's no rooms table or schema is different
+        // Ignore if rooms table is unavailable
       }
 
       try {
@@ -278,7 +279,7 @@ app.get('/api/accommodations', async (req, res, next) => {
           });
         }
       } catch (_) {
-        // Ignore if there's no cottages table or schema is different
+        // Ignore if cottages table is unavailable
       }
     }
 
@@ -310,16 +311,15 @@ async function handleUpdateAccommodation(req, res, next) {
       }
       const existing = existingRes.rows[0];
 
-      const cottageName = String(
+      const cottageName = pickUpdatedString(
         req.body?.name ??
           req.body?.cottage_name ??
           req.body?.cottage_number ??
-          req.body?.unit_name ??
-          existing.name ??
-          ''
-      ).trim();
+          req.body?.unit_name,
+        existing.name
+      );
       const cottageType =
-        String(req.body?.type ?? req.body?.cottage_type ?? existing.type ?? 'standard').trim() ||
+        pickUpdatedString(req.body?.type ?? req.body?.cottage_type, existing.type) ||
         'standard';
       const capacity = Number(
         req.body?.capacity ?? req.body?.max_guests ?? existing.capacity ?? 4
@@ -403,9 +403,10 @@ async function handleUpdateAccommodation(req, res, next) {
     }
     const existing = existingRes.rows[0];
 
-    const roomNumber = String(
-      req.body?.room_number ?? req.body?.name ?? req.body?.room_name ?? existing.room_number ?? ''
-    ).trim();
+    const roomNumber = pickUpdatedString(
+      req.body?.room_number ?? req.body?.name ?? req.body?.room_name,
+      existing.room_number
+    );
     const rawType = String(req.body?.type ?? '').trim();
     const roomType =
       !rawType || rawType.toLowerCase() === 'room'
@@ -544,6 +545,7 @@ function formatFacilityRow(row) {
   return {
     ...row,
     id: row?.id ? `facility-${row.id}` : undefined,
+    images: normalizeImages(row?.images),
     active: isActive,
     status: row?.status || (isActive ? 'Available' : 'Unavailable'),
   };
@@ -575,13 +577,21 @@ app.post('/api/facilities', admin, async (req, res, next) => {
       req.body?.name || req.body?.facility_name || req.body?.title || ''
     ).trim();
     const description = String(req.body?.description ?? '').trim();
+    const rawCapacity = req.body?.capacity;
     const capacity =
-      req.body?.capacity !== undefined && req.body?.capacity !== ''
-        ? Number(req.body.capacity)
-        : null;
+      rawCapacity === undefined || rawCapacity === null || rawCapacity === ''
+        ? null
+        : Number(rawCapacity);
     const rate = parseOptionalNonNegativeNumber(
       req.body?.rate ?? req.body?.price ?? 0
     );
+    const operatingHours = String(
+      req.body?.operating_hours ?? req.body?.operatingHours ?? ''
+    ).trim();
+    const rateNote = String(
+      req.body?.rate_note ?? req.body?.rateNote ?? req.body?.access_note ?? ''
+    ).trim();
+    const images = normalizeImages(req.body?.images);
     const active =
       req.body?.active !== undefined
         ? Boolean(req.body.active)
@@ -598,10 +608,19 @@ app.post('/api/facilities', admin, async (req, res, next) => {
     }
 
     const result = await db.query(
-      `INSERT INTO facilities (name, description, capacity, rate, active)
-       VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO facilities (name, description, capacity, rate, operating_hours, rate_note, images, active)
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)
        RETURNING *`,
-      [name, description, capacity, rate, active]
+      [
+        name,
+        description,
+        capacity,
+        rate,
+        operatingHours,
+        rateNote,
+        JSON.stringify(images),
+        active,
+      ]
     );
 
     return res.status(201).json(formatFacilityRow(result.rows[0]));
@@ -627,10 +646,11 @@ async function handleUpdateFacility(req, res, next) {
     }
     const existing = existingRes.rows[0];
 
-    const name = String(
-      req.body?.name ?? req.body?.facility_name ?? req.body?.title ?? existing.name ?? ''
-    ).trim();
-    const description = String(req.body?.description ?? existing.description ?? '').trim();
+    const name = pickUpdatedString(
+      req.body?.name ?? req.body?.facility_name ?? req.body?.title,
+      existing.name
+    );
+    const description = pickUpdatedString(req.body?.description, existing.description);
     const capacity =
       req.body?.capacity !== undefined && req.body?.capacity !== ''
         ? Number(req.body.capacity)
@@ -638,6 +658,18 @@ async function handleUpdateFacility(req, res, next) {
     const rate = parseOptionalNonNegativeNumber(
       req.body?.rate ?? req.body?.price ?? existing.rate ?? 0
     );
+    const operatingHours = pickUpdatedString(
+      req.body?.operating_hours ?? req.body?.operatingHours,
+      existing.operating_hours
+    );
+    const rateNote = pickUpdatedString(
+      req.body?.rate_note ?? req.body?.rateNote ?? req.body?.access_note,
+      existing.rate_note
+    );
+    const hasImagesField = Object.prototype.hasOwnProperty.call(req.body || {}, 'images');
+    const finalImages = hasImagesField
+      ? normalizeImages(req.body.images)
+      : normalizeImages(existing.images);
     const active =
       req.body?.active !== undefined
         ? Boolean(req.body.active)
@@ -657,10 +689,20 @@ async function handleUpdateFacility(req, res, next) {
 
     const updated = await db.query(
       `UPDATE facilities
-       SET name = $1, description = $2, capacity = $3, rate = $4, active = $5
-       WHERE id = $6
+       SET name = $1, description = $2, capacity = $3, rate = $4, operating_hours = $5, rate_note = $6, images = $7::jsonb, active = $8
+       WHERE id = $9
        RETURNING *`,
-      [name, description, capacity, rate, active, facilityId]
+      [
+        name,
+        description,
+        capacity,
+        rate,
+        operatingHours,
+        rateNote,
+        JSON.stringify(finalImages),
+        active,
+        facilityId,
+      ]
     );
 
     return res.json(formatFacilityRow(updated.rows[0]));
@@ -672,12 +714,19 @@ async function handleUpdateFacility(req, res, next) {
 app.put('/api/facilities/:id', admin, handleUpdateFacility);
 app.patch('/api/facilities/:id', admin, handleUpdateFacility);
 
+function formatGalleryRow(row) {
+  return {
+    ...row,
+    id: row?.id ? `gallery-${row.id}` : undefined,
+  };
+}
+
 app.get('/api/gallery', async (req, res, next) => {
   try {
     if (db && typeof db.query === 'function') {
       try {
-        const result = await db.query('SELECT * FROM gallery');
-        return res.json(result.rows || []);
+        const result = await db.query('SELECT * FROM gallery ORDER BY id ASC');
+        return res.json((result.rows || []).map(formatGalleryRow));
       } catch (_) {
         // Fallback if there's no gallery table
       }
@@ -688,17 +737,265 @@ app.get('/api/gallery', async (req, res, next) => {
   }
 });
 
+app.post('/api/gallery', admin, async (req, res, next) => {
+  try {
+    if (!db || typeof db.query !== 'function') {
+      return res.status(500).json({ error: 'Database connection unavailable' });
+    }
+
+    const imageUrl = String(
+      req.body?.image_url ?? req.body?.imageUrl ?? req.body?.url ?? ''
+    ).trim();
+    const title = String(req.body?.title ?? req.body?.name ?? '').trim();
+    const caption = String(req.body?.caption ?? req.body?.description ?? '').trim();
+    const category = String(req.body?.category ?? '').trim();
+
+    if (!imageUrl) {
+      return res.status(400).json({ error: 'Image URL is required' });
+    }
+
+    const result = await db.query(
+      `INSERT INTO gallery (title, caption, image_url, category)
+       VALUES ($1, $2, $3, $4)
+       RETURNING *`,
+      [title, caption, imageUrl, category]
+    );
+
+    return res.status(201).json(formatGalleryRow(result.rows[0]));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+async function handleUpdateGallery(req, res, next) {
+  try {
+    if (!db || typeof db.query !== 'function') {
+      return res.status(500).json({ error: 'Database connection unavailable' });
+    }
+
+    const id = Number(String(req.params.id || '').replace(/^gallery-/, ''));
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid gallery id' });
+    }
+
+    const existingRes = await db.query('SELECT * FROM gallery WHERE id = $1', [id]);
+    if (!existingRes.rowCount) {
+      return res.status(404).json({ error: 'Gallery item not found' });
+    }
+    const existing = existingRes.rows[0];
+
+    const imageUrl = pickUpdatedString(
+      req.body?.image_url ?? req.body?.imageUrl ?? req.body?.url,
+      existing.image_url
+    );
+    const title = pickUpdatedString(req.body?.title ?? req.body?.name, existing.title);
+    const caption = pickUpdatedString(
+      req.body?.caption ?? req.body?.description,
+      existing.caption
+    );
+    const category = pickUpdatedString(req.body?.category, existing.category);
+
+    if (!imageUrl) {
+      return res.status(400).json({ error: 'Image URL is required' });
+    }
+
+    const updated = await db.query(
+      `UPDATE gallery
+       SET title = $1, caption = $2, image_url = $3, category = $4
+       WHERE id = $5
+       RETURNING *`,
+      [title, caption, imageUrl, category, id]
+    );
+
+    return res.json(formatGalleryRow(updated.rows[0]));
+  } catch (err) {
+    return next(err);
+  }
+}
+
+app.put('/api/gallery/:id', admin, handleUpdateGallery);
+app.patch('/api/gallery/:id', admin, handleUpdateGallery);
+
+app.delete('/api/gallery/:id', admin, async (req, res, next) => {
+  try {
+    if (!db || typeof db.query !== 'function') {
+      return res.status(500).json({ error: 'Database connection unavailable' });
+    }
+
+    const id = Number(String(req.params.id || '').replace(/^gallery-/, ''));
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid gallery id' });
+    }
+
+    const deleted = await db.query(
+      'DELETE FROM gallery WHERE id = $1 RETURNING *',
+      [id]
+    );
+    if (!deleted.rowCount) {
+      return res.status(404).json({ error: 'Gallery item not found' });
+    }
+
+    return res.json({ deleted: true, id: req.params.id });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+function formatRentalRow(row) {
+  const isActive = row?.active !== undefined ? Boolean(row.active) : true;
+  return {
+    ...row,
+    id: row?.id ? `rental-${row.id}` : undefined,
+    active: isActive,
+    status: row?.status || (isActive ? 'Available' : 'Unavailable'),
+  };
+}
+
 app.get('/api/rentals', async (req, res, next) => {
   try {
     if (db && typeof db.query === 'function') {
       try {
-        const result = await db.query('SELECT * FROM rentals');
-        return res.json(result.rows || []);
+        const result = await db.query('SELECT * FROM rentals ORDER BY id ASC');
+        return res.json((result.rows || []).map(formatRentalRow));
       } catch (_) {
         // Fallback if there's no rentals table
       }
     }
     return res.json([]);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+app.post('/api/rentals', admin, async (req, res, next) => {
+  try {
+    if (!db || typeof db.query !== 'function') {
+      return res.status(500).json({ error: 'Database connection unavailable' });
+    }
+
+    const name = String(
+      req.body?.name ?? req.body?.rental_name ?? req.body?.title ?? ''
+    ).trim();
+    const description = String(req.body?.description ?? '').trim();
+    const rate = parseOptionalNonNegativeNumber(
+      req.body?.rate ?? req.body?.price ?? 0
+    );
+    const rawQty = req.body?.quantity ?? req.body?.stock ?? 1;
+    const quantity = Number(rawQty);
+    const active =
+      req.body?.active !== undefined
+        ? Boolean(req.body.active)
+        : req.body?.status !== 'inactive' && req.body?.status !== 'Unavailable';
+
+    if (!name) {
+      return res.status(400).json({ error: 'Rental name is required' });
+    }
+    if (rate === null || Number.isNaN(rate)) {
+      return res.status(400).json({ error: 'Rate must be 0 or greater' });
+    }
+    if (!Number.isInteger(quantity) || quantity < 0) {
+      return res.status(400).json({ error: 'Quantity must be a whole number 0 or greater' });
+    }
+
+    const result = await db.query(
+      `INSERT INTO rentals (name, description, rate, quantity, active)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING *`,
+      [name, description, rate, quantity, active]
+    );
+
+    return res.status(201).json(formatRentalRow(result.rows[0]));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+async function handleUpdateRental(req, res, next) {
+  try {
+    if (!db || typeof db.query !== 'function') {
+      return res.status(500).json({ error: 'Database connection unavailable' });
+    }
+
+    const id = Number(String(req.params.id || '').replace(/^rental-/, ''));
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid rental id' });
+    }
+
+    const existingRes = await db.query('SELECT * FROM rentals WHERE id = $1', [id]);
+    if (!existingRes.rowCount) {
+      return res.status(404).json({ error: 'Rental not found' });
+    }
+    const existing = existingRes.rows[0];
+
+    const name = pickUpdatedString(
+      req.body?.name ?? req.body?.rental_name ?? req.body?.title,
+      existing.name
+    );
+    const description = pickUpdatedString(req.body?.description, existing.description);
+    const rate = parseOptionalNonNegativeNumber(
+      req.body?.rate ?? req.body?.price ?? existing.rate ?? 0
+    );
+    const rawQty =
+      req.body?.quantity !== undefined
+        ? req.body.quantity
+        : req.body?.stock !== undefined
+          ? req.body.stock
+          : existing.quantity ?? 1;
+    const quantity = Number(rawQty);
+    const active =
+      req.body?.active !== undefined
+        ? Boolean(req.body.active)
+        : req.body?.status !== undefined
+          ? req.body.status !== 'inactive' && req.body.status !== 'Unavailable'
+          : Boolean(existing.active);
+
+    if (!name) {
+      return res.status(400).json({ error: 'Rental name is required' });
+    }
+    if (rate === null || Number.isNaN(rate)) {
+      return res.status(400).json({ error: 'Rate must be 0 or greater' });
+    }
+    if (!Number.isInteger(quantity) || quantity < 0) {
+      return res.status(400).json({ error: 'Quantity must be a whole number 0 or greater' });
+    }
+
+    const updated = await db.query(
+      `UPDATE rentals
+       SET name = $1, description = $2, rate = $3, quantity = $4, active = $5
+       WHERE id = $6
+       RETURNING *`,
+      [name, description, rate, quantity, active, id]
+    );
+
+    return res.json(formatRentalRow(updated.rows[0]));
+  } catch (err) {
+    return next(err);
+  }
+}
+
+app.put('/api/rentals/:id', admin, handleUpdateRental);
+app.patch('/api/rentals/:id', admin, handleUpdateRental);
+
+app.delete('/api/rentals/:id', admin, async (req, res, next) => {
+  try {
+    if (!db || typeof db.query !== 'function') {
+      return res.status(500).json({ error: 'Database connection unavailable' });
+    }
+
+    const id = Number(String(req.params.id || '').replace(/^rental-/, ''));
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid rental id' });
+    }
+
+    const deleted = await db.query(
+      'DELETE FROM rentals WHERE id = $1 RETURNING *',
+      [id]
+    );
+    if (!deleted.rowCount) {
+      return res.status(404).json({ error: 'Rental not found' });
+    }
+
+    return res.json({ deleted: true, id: req.params.id });
   } catch (err) {
     return next(err);
   }
@@ -716,8 +1013,6 @@ app.use('/api/rooms', staff, require('./routes/rooms'));
 app.use('/api/guest-counts', staff, require('./routes/guestCounts'));
 app.use('/api/guests', staff, require('./routes/guests'));
 app.use('/api/reservations', staff, require('./routes/reservations'));
-
-// Payments, rentals, dashboard and reports are added in Part 3
 
 app.use(notFoundHandler);
 app.use(errorHandler);
