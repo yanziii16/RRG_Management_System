@@ -5,6 +5,7 @@ const config = require('./config');
 const db = require('./db'); 
 const { authenticate, requireRole } = require('./middleware/auth');
 const { notFoundHandler, errorHandler } = require('./middleware/error');
+const uploadRoutes = require('./routes/uploadRoutes');
 
 const app = express();
 app.set('trust proxy', 1); // Render sits behind a proxy
@@ -134,6 +135,7 @@ app.use('/api/auth', require('./routes/auth'));
 const staff = [authenticate]; // any logged-in cashier or admin
 const admin = [authenticate, requireRole('admin')]; // FR-02: admin only
 
+app.use('/api/upload', admin, uploadRoutes);
 app.use('/api/users', admin, require('./routes/users'));
 app.use('/api/rates', admin, require('./routes/rates'));
 app.use('/api/settings', admin, require('./routes/settings'));
