@@ -3,19 +3,44 @@ const router = express.Router();
 const db = require('../db');
 
 function normalizePaymentMethod(rawMethod) {
-  const cleaned = String(rawMethod || 'Cash').trim();
-  const lower = cleaned.toLowerCase();
+  const cleaned = String(rawMethod || 'cash')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
 
-  if (lower === 'gcash') return 'GCash';
-  if (lower === 'cash') return 'Cash';
-  if (lower === 'bank' || lower === 'bank transfer' || lower === 'bank_transfer') {
-    return 'Bank Transfer';
+  if (!cleaned) return 'cash';
+  if (cleaned === 'g_cash') return 'gcash';
+  if (cleaned === 'bank' || cleaned === 'bank_deposit' || cleaned === 'transfer') {
+    return 'bank_transfer';
   }
-  if (lower === 'card' || lower === 'credit card' || lower === 'debit card') {
-    return 'Card';
+  if (cleaned === 'credit_card' || cleaned === 'debit_card') {
+    return 'card';
   }
-
+  if (cleaned === 'paymaya') {
+    return 'maya';
+  }
   return cleaned;
+}
+
+function getMethodCandidates(method) {
+  const base = normalizePaymentMethod(method);
+  const candidates = [
+    base,
+    'gcash',
+    'cash',
+    'bank_transfer',
+    'bank',
+    'card',
+    'maya',
+    'online',
+    'e_wallet',
+    'ewallet',
+    'GCash',
+    'Cash',
+    'Bank Transfer',
+    'Card',
+  ];
+  return [...new Set(candidates.filter(Boolean))];
 }
 
 async function getTableColumns(tableName) {
@@ -74,7 +99,7 @@ function formatPayment(row, reservation = null) {
       row.method ||
       row.payment_method ||
       row.paymentMethod ||
-      'Cash',
+      'cash',
     referenceCode:
       row.reference_code ||
       row.referenceCode ||
@@ -93,6 +118,38 @@ function formatPayment(row, reservation = null) {
     notes: row.notes || '',
     createdAt: row.created_at || row.createdAt || new Date().toISOString(),
   };
+}
+
+async function insertPaymentWithConstraintFallback(insertCols, values, methodIdx) {
+  const methodCandidates =
+    methodIdx >= 0 ? getMethodCandidates(values[methodIdx]) : [null];
+
+  let lastErr = null;
+  for (const candidateMethod of methodCandidates) {
+    const nextValues = [...values];
+    if (methodIdx >= 0 && candidateMethod !== null) {
+      nextValues[methodIdx] = candidateMethod;
+    }
+
+    const placeholders = nextValues.map((_, i) => `$${i + 1}`);
+    try {
+      const inserted = await db.query(
+        `INSERT INTO payments (${insertCols.join(', ')})
+         VALUES (${placeholders.join(', ')})
+         RETURNING *`,
+        nextValues
+      );
+      return inserted;
+    } catch (err) {
+      lastErr = err;
+      if (err?.code === '23514' && err?.constraint === 'payments_method_check' && methodIdx >= 0) {
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  throw lastErr;
 }
 
 router.get('/', async (req, res, next) => {
@@ -142,7 +199,7 @@ router.post('/', async (req, res, next) => {
       req.body.paymentType ?? req.body.payment_type ?? req.body.type ?? 'Down Payment'
     ).trim();
     const method = normalizePaymentMethod(
-      req.body.method ?? req.body.paymentMethod ?? req.body.payment_method ?? 'Cash'
+      req.body.method ?? req.body.paymentMethod ?? req.body.payment_method ?? 'cash'
     );
     const referenceCode = String(
       req.body.referenceCode ??
@@ -194,24 +251,20 @@ router.post('/', async (req, res, next) => {
     ];
 
     const insertCols = [];
-    const placeholders = [];
     const values = [];
+    let methodIdx = -1;
 
     for (const [col, val] of candidates) {
       if (cols.size > 0 && !cols.has(col)) continue;
       if (insertCols.includes(col)) continue;
       insertCols.push(col);
       values.push(val);
-      placeholders.push(`$${values.length}`);
+      if (col === 'method' || col === 'payment_method') {
+        methodIdx = values.length - 1;
+      }
     }
 
-    const inserted = await db.query(
-      `INSERT INTO payments (${insertCols.join(', ')})
-       VALUES (${placeholders.join(', ')})
-       RETURNING *`,
-      values
-    );
-
+    const inserted = await insertPaymentWithConstraintFallback(insertCols, values, methodIdx);
     const createdRow = inserted.rows[0];
 
     if (status === 'Approved' && Object.prototype.hasOwnProperty.call(reservation, 'balance')) {
