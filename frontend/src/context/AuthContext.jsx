@@ -1,5 +1,9 @@
 import { createContext, useCallback, useEffect, useState } from "react";
-import { extractErrorMessage, TOKEN_STORAGE_KEY } from "../services/api";
+import {
+  extractErrorMessage,
+  TOKEN_STORAGE_KEY,
+  USER_STORAGE_KEY,
+} from "../services/api";
 import { authService } from "../services/authService";
 
 const AuthContext = createContext(null);
@@ -15,7 +19,7 @@ function getScopedTokenKey(scope = getPortalScope()) {
 }
 
 function getScopedUserKey(scope = getPortalScope()) {
-  return `rrg_auth_user_${scope}`;
+  return `${USER_STORAGE_KEY}_${scope}`;
 }
 
 const normalizeUser = (user) => {
@@ -62,7 +66,9 @@ function readStoredScopedUser(scope = getPortalScope()) {
   const scopedKey = getScopedUserKey(scope);
   try {
     const raw =
-      sessionStorage.getItem(scopedKey) || localStorage.getItem(scopedKey);
+      sessionStorage.getItem(scopedKey) ||
+      localStorage.getItem(scopedKey) ||
+      localStorage.getItem(USER_STORAGE_KEY);
     if (raw) return normalizeUser(JSON.parse(raw));
   } catch (_) {}
   return normalizeUser(authService.getStoredUser());
@@ -75,9 +81,11 @@ function writeStoredScopedUser(user, scope = getPortalScope()) {
     const serialized = JSON.stringify(user);
     sessionStorage.setItem(scopedKey, serialized);
     localStorage.setItem(scopedKey, serialized);
+    localStorage.setItem(USER_STORAGE_KEY, serialized);
   } else {
     sessionStorage.removeItem(scopedKey);
     localStorage.removeItem(scopedKey);
+    localStorage.removeItem(USER_STORAGE_KEY);
   }
 }
 
@@ -97,7 +105,6 @@ const AuthProvider = ({ children }) => {
       return;
     }
 
-    // Keep the active token synced for API interceptors that read TOKEN_STORAGE_KEY
     localStorage.setItem(TOKEN_STORAGE_KEY, token);
 
     try {
