@@ -24,22 +24,33 @@ function normalizePaymentMethod(rawMethod) {
 
 function getMethodCandidates(method) {
   const base = normalizePaymentMethod(method);
+  const titleMap = {
+    gcash: 'GCash',
+    cash: 'Cash',
+    bank_transfer: 'Bank Transfer',
+    bank: 'Bank',
+    card: 'Card',
+    maya: 'Maya',
+    online: 'Online',
+    e_wallet: 'E-Wallet',
+    ewallet: 'E-Wallet',
+  };
+
   const candidates = [
     base,
+    titleMap[base],
+    base.replace(/_/g, ' '),
     'gcash',
     'cash',
     'bank_transfer',
     'bank',
     'card',
-    'maya',
-    'online',
-    'e_wallet',
-    'ewallet',
     'GCash',
     'Cash',
     'Bank Transfer',
     'Card',
   ];
+
   return [...new Set(candidates.filter(Boolean))];
 }
 
@@ -64,6 +75,17 @@ async function getTableColumns(tableName) {
   } catch (_) {
     return new Map();
   }
+}
+
+function getRowStatus(row) {
+  return (
+    row?.status ??
+    row?.verification_status ??
+    row?.verificationStatus ??
+    row?.payment_status ??
+    row?.paymentStatus ??
+    'Pending Verification'
+  );
 }
 
 function formatPayment(row, reservation = null) {
@@ -107,7 +129,7 @@ function formatPayment(row, reservation = null) {
       row.referenceNumber ||
       '',
     amount: Number(row.amount || 0),
-    status: row.status || 'Pending Verification',
+    status: getRowStatus(row),
     proofImageUrl:
       row.proof_image_url ||
       row.proofImageUrl ||
@@ -120,29 +142,35 @@ function formatPayment(row, reservation = null) {
   };
 }
 
-async function insertPaymentWithConstraintFallback(insertCols, values, methodIdx) {
+async function insertPaymentWithConstraintFallback(insertCols, values, methodIndices) {
+  const primaryIdx = methodIndices.length > 0 ? methodIndices[0] : -1;
   const methodCandidates =
-    methodIdx >= 0 ? getMethodCandidates(values[methodIdx]) : [null];
+    primaryIdx >= 0 ? getMethodCandidates(values[primaryIdx]) : [null];
 
   let lastErr = null;
   for (const candidateMethod of methodCandidates) {
     const nextValues = [...values];
-    if (methodIdx >= 0 && candidateMethod !== null) {
-      nextValues[methodIdx] = candidateMethod;
+    if (candidateMethod !== null) {
+      for (const idx of methodIndices) {
+        nextValues[idx] = candidateMethod;
+      }
     }
 
     const placeholders = nextValues.map((_, i) => `$${i + 1}`);
     try {
-      const inserted = await db.query(
+      return await db.query(
         `INSERT INTO payments (${insertCols.join(', ')})
          VALUES (${placeholders.join(', ')})
          RETURNING *`,
         nextValues
       );
-      return inserted;
     } catch (err) {
       lastErr = err;
-      if (err?.code === '23514' && err?.constraint === 'payments_method_check' && methodIdx >= 0) {
+      if (
+        err?.code === '23514' &&
+        err?.constraint === 'payments_method_check' &&
+        methodIndices.length > 0
+      ) {
         continue;
       }
       throw err;
@@ -221,7 +249,12 @@ router.post('/', async (req, res, next) => {
     const shouldAutoApprove = Boolean(req.body.autoApprove ?? req.body.auto_approve);
     const status = shouldAutoApprove ? 'Approved' : 'Pending Verification';
 
-    if (!Number.isInteger(reservationId) || reservationId <= 0 || !Number.isFinite(amount) || amount <= 0) {
+    if (
+      !Number.isInteger(reservationId) ||
+      reservationId <= 0 ||
+      !Number.isFinite(amount) ||
+      amount <= 0
+    ) {
       return res.status(400).json({ error: 'Valid reservation and positive amount are required.' });
     }
 
@@ -247,12 +280,14 @@ router.post('/', async (req, res, next) => {
       ['receipt_url', proofImageUrl],
       ['amount', amount],
       ['status', status],
+      ['verification_status', status],
+      ['payment_status', status],
       ['notes', notes],
     ];
 
     const insertCols = [];
     const values = [];
-    let methodIdx = -1;
+    const methodIndices = [];
 
     for (const [col, val] of candidates) {
       if (cols.size > 0 && !cols.has(col)) continue;
@@ -260,11 +295,11 @@ router.post('/', async (req, res, next) => {
       insertCols.push(col);
       values.push(val);
       if (col === 'method' || col === 'payment_method') {
-        methodIdx = values.length - 1;
+        methodIndices.push(values.length - 1);
       }
     }
 
-    const inserted = await insertPaymentWithConstraintFallback(insertCols, values, methodIdx);
+    const inserted = await insertPaymentWithConstraintFallback(insertCols, values, methodIndices);
     const createdRow = inserted.rows[0];
 
     if (status === 'Approved' && Object.prototype.hasOwnProperty.call(reservation, 'balance')) {
@@ -283,7 +318,12 @@ router.post('/', async (req, res, next) => {
     return res.status(201).json(formatPayment(createdRow, reservation));
   } catch (err) {
     console.error('POST /api/payments failed:', err);
-    if (err?.code === '23502' || err?.code === '22P02' || err?.code === '42703' || err?.code === '23514') {
+    if (
+      err?.code === '23502' ||
+      err?.code === '22P02' ||
+      err?.code === '42703' ||
+      err?.code === '23514'
+    ) {
       return res.status(400).json({ error: err.message });
     }
     return next(err);
@@ -310,12 +350,37 @@ router.patch('/:id/verify', async (req, res, next) => {
     }
 
     const prev = existingRes.rows[0];
-    const updated = await db.query(
-      'UPDATE payments SET status = $1, notes = $2 WHERE id = $3 RETURNING *',
-      [status, notes, id]
-    );
+    const cols = await getTableColumns('payments');
 
-    if (prev.status !== 'Approved' && status === 'Approved' && prev.reservation_id) {
+    const setClauses = [];
+    const values = [];
+
+    const statusCol = ['status', 'verification_status', 'payment_status'].find((c) =>
+      cols.has(c)
+    );
+    if (statusCol) {
+      values.push(status);
+      setClauses.push(`${statusCol} = $${values.length}`);
+    }
+
+    if (cols.has('notes')) {
+      values.push(notes);
+      setClauses.push(`notes = $${values.length}`);
+    }
+
+    let updatedRow = prev;
+    if (setClauses.length > 0) {
+      values.push(id);
+      const updated = await db.query(
+        `UPDATE payments SET ${setClauses.join(', ')} WHERE id = $${values.length} RETURNING *`,
+        values
+      );
+      updatedRow = updated.rows[0];
+    }
+
+    const prevStatus = getRowStatus(prev);
+
+    if (prevStatus !== 'Approved' && status === 'Approved' && prev.reservation_id) {
       try {
         await db.query(
           'UPDATE reservations SET balance = GREATEST(0, COALESCE(balance, 0) - $1) WHERE id = $2',
@@ -326,8 +391,9 @@ router.patch('/:id/verify', async (req, res, next) => {
       }
     }
 
-    return res.json(formatPayment(updated.rows[0]));
+    return res.json(formatPayment(updatedRow));
   } catch (err) {
+    console.error('PATCH /api/payments/:id/verify failed:', err);
     return next(err);
   }
 });
