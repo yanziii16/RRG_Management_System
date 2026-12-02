@@ -4,14 +4,19 @@ const { query } = require('../db');
 const { unauthorized, forbidden } = require('../utils/errors');
 
 const signToken = (user) =>
-  jwt.sign({ id: user.id, role: user.role }, config.jwtSecret, { expiresIn: config.jwtExpiresIn });
+  jwt.sign({ id: user.id, role: user.role }, config.jwtSecret, {
+    expiresIn: config.jwtExpiresIn,
+  });
 
-// Checks the login token, loads the user, and sends back a fresh token in the X-Refresh-Token header.
-// Because every request renews the token, the session ends only after JWT_EXPIRES_IN of inactivity (NFR-04).
 async function authenticate(req, res, next) {
   try {
-    const [scheme, token] = (req.headers.authorization || '').split(' ');
-    if (scheme !== 'Bearer' || !token) throw unauthorized();
+    const authHeader = String(req.headers.authorization || '');
+    const match = authHeader.match(/^\s*Bearer\s+(\S+)\s*$/i);
+    const token = match ? match[1] : null;
+
+    if (!token) {
+      throw unauthorized('Authentication token is required.');
+    }
 
     let payload;
     try {
@@ -25,20 +30,31 @@ async function authenticate(req, res, next) {
       [payload.id]
     );
     const user = rows[0];
-    if (!user || !user.active) throw unauthorized('Account is not active');
+    if (!user || !user.active) {
+      throw unauthorized('Account is not active.');
+    }
 
     req.user = user;
     res.set('X-Refresh-Token', signToken(user));
-    next();
+    return next();
   } catch (err) {
-    next(err);
+    return next(err);
   }
 }
 
-// Role check (FR-02): requireRole('admin') returns 403 for cashiers
 const requireRole =
   (...roles) =>
-  (req, res, next) =>
-    roles.includes(req.user.role) ? next() : next(forbidden());
+  (req, res, next) => {
+    if (!req.user) {
+      return next(unauthorized('Authentication required.'));
+    }
+
+    const allowedRoles = roles.map((r) => String(r).trim().toLowerCase());
+    const currentRole = String(req.user.role || '').trim().toLowerCase();
+
+    return allowedRoles.includes(currentRole)
+      ? next()
+      : next(forbidden('You do not have permission to perform this action.'));
+  };
 
 module.exports = { signToken, authenticate, requireRole };

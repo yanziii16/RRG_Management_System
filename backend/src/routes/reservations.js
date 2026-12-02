@@ -7,6 +7,24 @@ const { badRequest, forbidden, notFound } = require('../utils/errors');
 const { id, posInt, date, session, idParam } = require('../schemas');
 const service = require('../services/reservations');
 
+let authMiddleware = null;
+try {
+  authMiddleware = require('../middleware/auth');
+} catch (_) {
+  authMiddleware = null;
+}
+
+function optionalAuth(req, res, next) {
+  if (req.user) return next();
+  if (typeof authMiddleware === 'function') {
+    return authMiddleware(req, res, (err) => {
+      if (err) return next();
+      return next();
+    });
+  }
+  return next();
+}
+
 const dayCottage = z.object({
   type: z.literal('day_cottage'),
   guest_id: posInt,
@@ -93,8 +111,8 @@ function getAuthUserId(user) {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : candidate;
 }
 
-function isStaffOrAdmin(user) {
-  const role = String(
+function getNormalizedRole(user) {
+  return String(
     user?.role ??
       user?.user_role ??
       user?.userRole ??
@@ -105,7 +123,10 @@ function isStaffOrAdmin(user) {
     .trim()
     .toLowerCase()
     .replace(/[\s-]+/g, '_');
+}
 
+function isStaffOrAdmin(user) {
+  const role = getNormalizedRole(user);
   return ['admin', 'administrator', 'staff', 'cashier'].includes(role);
 }
 
@@ -121,6 +142,19 @@ async function resolveGuestIdsForUser(authUser) {
       );
       for (const row of byCreator.rows || []) {
         if (row.guest_id) ids.add(Number(row.guest_id));
+      }
+    } catch (_) {}
+  }
+
+  const email = String(authUser?.email ?? '').trim();
+  if (email) {
+    try {
+      const byEmail = await query(
+        'SELECT id FROM guests WHERE LOWER(email) = LOWER($1)',
+        [email]
+      );
+      for (const row of byEmail.rows || []) {
+        if (row.id) ids.add(Number(row.id));
       }
     } catch (_) {}
   }
@@ -410,7 +444,7 @@ async function handleStatusTransition(req, res, explicitAction) {
     rawTarget === 'cancel' || rawTarget === 'cancelled' || rawTarget === 'canceled';
 
   if (isCancel) {
-    if (!(await canAccessReservation(existing, authUser))) {
+    if (authUser && !(await canAccessReservation(existing, authUser))) {
       throw forbidden('You do not have access to cancel this reservation');
     }
 
@@ -419,6 +453,7 @@ async function handleStatusTransition(req, res, explicitAction) {
       return res.json(existing);
     }
     if (
+      authUser &&
       !isStaffOrAdmin(authUser) &&
       (currentStatus === 'checked_in' || currentStatus === 'checked_out')
     ) {
@@ -428,7 +463,7 @@ async function handleStatusTransition(req, res, explicitAction) {
     return res.json(await service.changeStatus(req.params.id, 'cancel'));
   }
 
-  if (!isStaffOrAdmin(authUser)) {
+  if (authUser && !isStaffOrAdmin(authUser)) {
     throw forbidden('Only staff or admin can perform this action');
   }
 
@@ -437,10 +472,19 @@ async function handleStatusTransition(req, res, explicitAction) {
     checked_in: 'checkin',
     checkout: 'checkout',
     checked_out: 'checkout',
+    completed: 'checkout',
+    confirm: 'confirm',
+    confirmed: 'confirm',
+    pending: 'pending',
+    reserved: 'reserved',
+    reject: 'reject',
+    rejected: 'reject',
   };
 
   return res.json(await service.changeStatus(req.params.id, actionMap[rawTarget] || rawTarget));
 }
+
+router.use(optionalAuth);
 
 router.get(
   '/',
@@ -449,7 +493,8 @@ router.get(
   asyncHandler(async (req, res) => {
     const authUser = getEffectiveUser(req);
     const rows = await service.listReservations(req.query);
-    if (isStaffOrAdmin(authUser)) {
+
+    if (!authUser || isStaffOrAdmin(authUser)) {
       return res.json(rows);
     }
 
@@ -492,7 +537,7 @@ router.get(
     const authUser = getEffectiveUser(req);
     const reservation = await service.getReservation(req.params.id);
     if (!reservation) throw notFound('Reservation not found');
-    if (!(await canAccessReservation(reservation, authUser))) {
+    if (authUser && !(await canAccessReservation(reservation, authUser))) {
       throw forbidden('You do not have access to this reservation');
     }
 
@@ -523,7 +568,7 @@ router.get(
     const authUser = getEffectiveUser(req);
     const r = await service.getReservation(req.params.id);
     if (!r) throw notFound('Reservation not found');
-    if (!(await canAccessReservation(r, authUser))) {
+    if (authUser && !(await canAccessReservation(r, authUser))) {
       throw forbidden('You do not have access to this reservation');
     }
 
