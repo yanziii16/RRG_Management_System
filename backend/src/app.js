@@ -273,50 +273,62 @@ app.get('/api/accommodations', async (req, res, next) => {
     const items = [];
 
     if (db && typeof db.query === 'function') {
-      try {
-        const roomsRes = await db.query('SELECT * FROM rooms ORDER BY id ASC');
-        for (const r of roomsRes.rows || []) {
-          const isActive = r.active !== undefined ? Boolean(r.active) : true;
-          items.push({
-            ...r,
-            id: r.id ? `room-${r.id}` : undefined,
-            type: 'room',
-            category: r.category || 'Room',
-            room_category: r.type,
-            name: r.room_number || r.name || r.room_name || r.title || 'Room',
-            description: r.description ?? '',
-            beds: r.beds || 'Standard bedding',
-            amenities: normalizeAmenities(r.amenities),
-            capacity: r.capacity ?? r.max_guests ?? r.guests ?? 2,
-            rate: r.rate_per_night ?? r.rate ?? r.price ?? r.nightly_rate ?? 0,
-            images: normalizeImages(r.images),
-            status: r.status || (isActive ? 'available' : 'unavailable'),
-          });
-        }
-      } catch (_) {
-        // Ignore if rooms table is unavailable
+      const roomsRes = await db.query('SELECT * FROM rooms ORDER BY id ASC');
+      for (const r of roomsRes.rows || []) {
+        const isActive = r.active !== undefined ? Boolean(r.active) : true;
+        const status = r.status || (isActive ? 'available' : 'unavailable');
+        const rate = Number(r.rate_per_night ?? r.rate ?? r.price ?? r.nightly_rate ?? 0);
+
+        items.push({
+          ...r,
+          id: r.id ? `room-${r.id}` : undefined,
+          rawId: r.id,
+          type: 'room',
+          category: r.category || 'Room',
+          bookingMode: 'overnight',
+          room_category: r.type,
+          name: r.room_number || r.name || r.room_name || r.title || 'Room',
+          description: r.description ?? '',
+          beds: r.beds || 'Standard bedding',
+          amenities: normalizeAmenities(r.amenities),
+          capacity: r.capacity ?? r.max_guests ?? r.guests ?? 2,
+          rate,
+          ratePerNight: rate,
+          dayUseRates: { Morning: 0, Afternoon: 0, Night: 0 },
+          images: normalizeImages(r.images),
+          status,
+          available: isActive && String(status).toLowerCase() === 'available',
+        });
       }
 
-      try {
-        const cottagesRes = await db.query('SELECT * FROM cottages ORDER BY id ASC');
-        for (const c of cottagesRes.rows || []) {
-          const isActive = c.active !== undefined ? Boolean(c.active) : true;
-          items.push({
-            ...c,
-            id: c.id ? `cottage-${c.id}` : undefined,
-            type: 'cottage',
-            category: c.category || 'Cottage',
-            cottage_type: c.type,
-            name: c.name || c.cottage_name || c.title || 'Cottage',
-            capacity: c.capacity ?? c.max_guests ?? c.guests ?? 4,
-            rate: c.rate ?? c.price ?? c.hourly_rate ?? 0,
-            dayUseRates: normalizeDayUseRates(c.day_use_rates),
-            images: normalizeImages(c.images),
-            status: c.status || (isActive ? 'available' : 'unavailable'),
-          });
-        }
-      } catch (_) {
-        // Ignore if cottages table is unavailable
+      const cottagesRes = await db.query('SELECT * FROM cottages ORDER BY id ASC');
+      for (const c of cottagesRes.rows || []) {
+        const isActive = c.active !== undefined ? Boolean(c.active) : true;
+        const status = c.status || (isActive ? 'available' : 'unavailable');
+        const rate = Number(c.rate ?? c.rate_per_night ?? c.price ?? c.hourly_rate ?? 0);
+        const dayUseRates = normalizeDayUseRates(c.day_use_rates);
+
+        items.push({
+          ...c,
+          id: c.id ? `cottage-${c.id}` : undefined,
+          rawId: c.id,
+          type: 'cottage',
+          category: c.category || 'Cottage',
+          bookingMode: 'day_use',
+          cottage_type: c.type,
+          name: c.name || c.cottage_name || c.title || 'Cottage',
+          capacity: c.capacity ?? c.max_guests ?? c.guests ?? 4,
+          rate,
+          ratePerNight: rate,
+          dayUseRates: {
+            Morning: Number(dayUseRates?.Morning ?? dayUseRates?.morning ?? rate),
+            Afternoon: Number(dayUseRates?.Afternoon ?? dayUseRates?.afternoon ?? rate),
+            Night: Number(dayUseRates?.Night ?? dayUseRates?.night ?? rate),
+          },
+          images: normalizeImages(c.images),
+          status,
+          available: isActive && String(status).toLowerCase() === 'available',
+        });
       }
     }
 
@@ -1095,7 +1107,7 @@ app.use('/api/cottages', staff, require('./routes/cottages'));
 app.use('/api/rooms', staff, require('./routes/rooms'));
 app.use('/api/guest-counts', staff, require('./routes/guestCounts'));
 app.use('/api/guests', staff, require('./routes/guests'));
-app.use('/api/reservations', staff, require('./routes/reservations'));
+app.use('/api/reservations', auth, require('./routes/reservations'));
 app.use('/api/payments', staff, require('./routes/payments'));
 
 app.use(notFoundHandler);
