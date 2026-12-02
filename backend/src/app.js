@@ -11,6 +11,10 @@ const app = express();
 app.set('trust proxy', 1);
 app.use(helmet());
 
+const rentalsRouter = require('./routes/rentals');
+app.use('/api/rentals', rentalsRouter);
+app.use('/api/reservations/:id/rentals', rentalsRouter);
+
 const allowedOrigins = String(config.clientUrl || '')
   .split(',')
   .map((s) => s.trim().replace(/\/$/, ''))
