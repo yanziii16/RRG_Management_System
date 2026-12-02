@@ -7,7 +7,7 @@ import { SafeImage } from "../../components/common/SafeImage";
 import { StatusBadge } from "../../components/common/StatusBadge";
 import { useNotification } from "../../context/NotificationContext";
 import { useReservations } from "../../hooks/useReservations";
-import api, { extractErrorMessage } from "../../services/api";
+import { extractErrorMessage } from "../../services/api";
 import { reservationService } from "../../services/reservationService";
 import { formatPesoExact } from "../../utils/currencyUtils";
 import { formatDateDisplay, formatDateTimeDisplay } from "../../utils/dateUtils";
@@ -156,8 +156,6 @@ const MyReservations = () => {
         await reservationService.cancel(cancelTarget);
       } else if (typeof reservationService?.updateStatus === "function") {
         await reservationService.updateStatus(cancelTarget, "cancelled");
-      } else if (api && typeof api.patch === "function") {
-        await api.patch(`/reservations/${cancelTarget}/cancel`);
       } else {
         throw new Error("Cancellation service is unavailable.");
       }
