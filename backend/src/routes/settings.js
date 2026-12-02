@@ -1,4 +1,3 @@
-// Admin settings. Currently: the maximum guests allowed per swim session (FR-05).
 const router = require('express').Router();
 const { z } = require('zod');
 const { query } = require('../db');
@@ -9,6 +8,13 @@ const { getMaxGuestsPerSession } = require('../services/settings');
 
 const updateSchema = z.object({ max_guests_per_session: posInt });
 
+function requireAdmin(req, res, next) {
+  if (req.user?.role !== 'admin') {
+    return res.status(403).json({ error: 'Forbidden' });
+  }
+  return next();
+}
+
 router.get(
   '/',
   asyncHandler(async (req, res) => res.json({ max_guests_per_session: await getMaxGuestsPerSession() }))
@@ -16,6 +22,7 @@ router.get(
 
 router.put(
   '/',
+  requireAdmin,
   validate(updateSchema),
   asyncHandler(async (req, res) => {
     await query(
